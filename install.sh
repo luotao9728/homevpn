@@ -303,8 +303,17 @@ EOF
   ok "Wrote ${SERVER_CONF} (NAT via ${FW} on ${LAN_IFACE})"
 fi
 
-SPUB="$(conf_pubkey || true)"
-printf '%s\n' "${SPUB:-unknown}" > "${HV_STATE_DIR}/homevpn-server.pub"
+# Derive the server public key now and fail loudly if it cannot be read: an
+# empty key here would install "successfully" and then break every later
+# 'hvctl add-client' with a confusing error.
+SPUB="$(conf_pubkey)"
+if [ -z "$SPUB" ] || [ "${#SPUB}" -ne 44 ]; then
+  err "Could not derive the server public key from ${SERVER_CONF}."
+  err "The PrivateKey line looks malformed. Inspect it with:"
+  err "  sudo grep -c '^PrivateKey = ' ${SERVER_CONF}"
+  die "Fix or regenerate it with: sudo ./install.sh --reset-config"
+fi
+printf '%s\n' "$SPUB" > "${HV_STATE_DIR}/homevpn-server.pub"
 chmod 644 "${HV_STATE_DIR}/homevpn-server.pub"
 
 # A --reset-config wipes every [Peer] block, so the client registry and the
@@ -451,7 +460,7 @@ fi
 printf '\n'
 ok "HomeVPN ${HV_VERSION} installed."
 printf '\n'
-printf '  Server public key : %s\n' "${SPUB:-unknown}"
+printf '  Server public key : %s\n' "$SPUB"
 printf '  Configuration     : %s\n' "$HV_ENV_FILE"
 printf '  Tunnel config     : %s\n' "$SERVER_CONF"
 printf '\n'

@@ -73,7 +73,7 @@ case "${1:-}" in
   genkey|genpsk) printf '%s\n' "$(head -c 32 /dev/urandom | base64 | tr -d '\n')=" ;;
   pubkey)
     in="$(cat)"
-    printf '%s\n' "$(printf '%s' "$in" | sha256sum | cut -c1-42 | tr '0-9' 'A-J')="
+    printf '%s\n' "$(printf '%s' "$in" | sha256sum | cut -c1-43 | tr '0-9' 'A-J')="
     ;;
   show)
     [ "${2:-}" = "wg0" ] || exit 1
@@ -185,6 +185,49 @@ assert_eq "human_bytes 1048576" "1.00 MiB" "$(human_bytes 1048576)"
 assert_eq "human_bytes 5000000" "4.77 MiB" "$(human_bytes 5000000)"
 assert_eq "rel_time 0 means never" "never" "$(rel_time 0)"
 assert_match "rel_time(now-90) reads as minutes" "1m ago" "$(rel_time $(( $(date +%s) - 90 )))"
+
+# ---------------------------------------------------------------------------
+section "2b. wg0.conf value parsing (base64 padding regression)"
+# ---------------------------------------------------------------------------
+# awk -F' *= *' also splits on the '=' that pads a base64 key, truncating a
+# 44-char WireGuard key to 43 and making `wg pubkey` fail with
+# "Key is not the correct length or format". Guard against that returning.
+cat > "$HV_STATE_DIR/parse.conf" <<'EOF'
+# Server public key: IGNORE-ME
+[Interface]
+Address = 10.66.66.1/24
+ListenPort = 6066
+PrivateKey = yAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk=
+MTU = 1420
+
+[Peer]
+AllowedIPs = 10.66.66.2/32
+EOF
+
+k="$(conf_get "$HV_STATE_DIR/parse.conf" PrivateKey)"
+assert_eq "conf_get keeps all 44 chars of a key" "44" "${#k}"
+assert_eq "conf_get keeps the base64 '=' padding" "yAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk=" "$k"
+assert_eq "conf_get does not match comment lines" "6066" "$(conf_get "$HV_STATE_DIR/parse.conf" ListenPort)"
+assert_eq "conf_get_all reads AllowedIPs" "10.66.66.2/32" "$(conf_get_all "$HV_STATE_DIR/parse.conf" AllowedIPs)"
+
+printf '[Interface]\nPrivateKey = yAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk=  \r\n' > "$HV_STATE_DIR/crlf.conf"
+crlf_key="$(conf_get "$HV_STATE_DIR/crlf.conf" PrivateKey)"
+assert_eq "conf_get strips trailing spaces and CR" "44" "${#crlf_key}"
+
+# End-to-end: the key must survive the round trip through wg pubkey.
+# Written to a scratch config so the fixtures used by later sections stay put.
+if command -v wg >/dev/null 2>&1; then
+  cp "$HV_STATE_DIR/parse.conf" "$HV_STATE_DIR/pubkeycheck.conf"
+  derived="$(conf_get "$HV_STATE_DIR/pubkeycheck.conf" PrivateKey | wg pubkey 2>&1)"
+  if [ -n "$derived" ] && [ "${#derived}" -eq 44 ]; then
+    pass "wg pubkey accepts the stored PrivateKey"
+  else
+    fail "wg pubkey accepts the stored PrivateKey" "$derived"
+  fi
+  rm -f "$HV_STATE_DIR/pubkeycheck.conf"
+else
+  printf '  \033[1;33mskip\033[0m wg pubkey round trip (wg not installed)\n'
+fi
 
 # ---------------------------------------------------------------------------
 section "3. Address allocation"

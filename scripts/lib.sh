@@ -242,6 +242,32 @@ wg_pubkey() {
   conf_pubkey
 }
 
+# Read one value out of a wg-quick config file.
+#
+#   conf_get <file> <Key>
+#
+# Everything after the FIRST '=' is the value, trimmed of surrounding
+# whitespace. This must not be done with awk -F' *= *': that separator also
+# matches the '=' padding at the end of a base64 WireGuard key, which silently
+# truncates a 44-character key to 43 and makes `wg pubkey` fail with
+# "Key is not the correct length or format".
+conf_get() {
+  local file="$1" key="$2" value
+  [ -r "$file" ] || return 1
+  value="$(sed -n "s/^[[:space:]]*${key}[[:space:]]*=[[:space:]]*//p" "$file" \
+             | head -n 1 | tr -d '\r')"
+  [ -n "$value" ] || return 1
+  # Trim trailing spaces and tabs.
+  printf '%s' "${value%"${value##*[![:space:]]}"}"
+}
+
+# Same, but for keys that may appear once per [Peer] block (AllowedIPs).
+conf_get_all() {
+  local file="$1" key="$2"
+  [ -r "$file" ] || return 1
+  sed -n "s/^[[:space:]]*${key}[[:space:]]*=[[:space:]]*//p" "$file" | tr -d '\r'
+}
+
 # Public key derived from the PrivateKey stored in wg0.conf. This is what the
 # installer must use right after it writes the file - the interface is not up
 # yet, and the key on disk is the one new clients must be pinned to.
@@ -249,8 +275,13 @@ conf_pubkey() {
   local cfg; cfg="$(wg_conf_path)"
   [ -r "$cfg" ] || return 1
   local priv
-  priv="$(awk -F' *= *' '/^ *PrivateKey/ { print $2; exit }' "$cfg")"
+  priv="$(conf_get "$cfg" PrivateKey || true)"
   [ -n "$priv" ] || return 1
+  if [ "${#priv}" -ne 44 ]; then
+    err "The PrivateKey in ${cfg} looks wrong (${#priv} chars, expected 44)."
+    err "Re-generate the server config with:  sudo ./install.sh --reset-config"
+    return 1
+  fi
   printf '%s' "$priv" | wg pubkey
 }
 
@@ -272,7 +303,7 @@ next_client_address() {
   local prefix="$1" n=2 used
   clients_file_init
   used="$( { cut -f3 "$HV_CLIENTS_FILE" 2>/dev/null || true
-             awk -F' *= *' '/^ *AllowedIPs/ { print $2 }' "$(wg_conf_path)" 2>/dev/null || true
+             conf_get_all "$(wg_conf_path)" AllowedIPs 2>/dev/null || true
            } | tr ',' '\n' | sed 's#/.*##' | awk -F. 'NF==4 { print $4 }' | sort -n | uniq )"
   while [ "$n" -le 254 ]; do
     if ! printf '%s\n' "$used" | grep -qx -- "$n"; then

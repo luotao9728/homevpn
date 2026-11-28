@@ -98,7 +98,10 @@ cmd_add_client() {
   # Always pin new clients to the key stored in wg0.conf: that is the key the
   # interface will have after the next restart, even if the running interface
   # was started from an older config.
-  spub="$(conf_pubkey)" || die "Cannot read the server key from ${conf_path}; re-run ./install.sh."
+  spub="$(conf_pubkey)" || die "Cannot read the server key from ${conf_path}.
+         The PrivateKey line may be malformed; inspect it with:
+           sudo grep '^PrivateKey' ${conf_path}
+         To regenerate the server config: sudo ./install.sh --reset-config"
 
   log "Creating client '${name}' (${addr})"
   cpriv="$(gen_private_key)"
