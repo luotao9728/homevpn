@@ -10,8 +10,8 @@ permissions:
   contents: read
 
 jobs:
-  lint-and-test:
-    name: Lint and smoke test
+  shell-and-wireguard:
+    name: Shell lint and WireGuard tests
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -26,8 +26,8 @@ jobs:
 
       - name: Reject CRLF line endings
         run: |
-          if grep -Rl $'\r' install.sh scripts tests config systemd; then
-            echo "::error::CRLF line endings found - these scripts must use LF"
+          if grep -Rl $'\r' install.sh scripts tests config systemd web docs README.md; then
+            echo "::error::CRLF line endings found - these files must use LF"
             exit 1
           fi
 
@@ -38,27 +38,50 @@ jobs:
           scandir: .
           additional_files: install.sh
 
+      - name: Python syntax check
+        run: python3 -m py_compile web/homevpn-web.py tests/test_web.py
+
+      - name: Install test dependencies
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq qrencode wireguard-tools
+
       - name: Smoke test (no root, stubbed system tools)
         run: bash tests/smoke-test.sh
 
-      - name: Verify the systemd unit parses
+      - name: WireGuard integration test (mount namespace)
+        run: sudo bash tests/integration-test.sh
+
+      - name: Web panel integration test (mount namespace)
+        run: sudo bash tests/integration-web.sh
+
+      - name: Verify the systemd units parse
         run: |
-          # systemd-analyze is available on the runner; validate the template.
-          cp systemd/homevpn@.service /tmp/
-          systemd-analyze verify /tmp/homevpn@.service || {
-            echo "::warning::systemd-analyze reported issues (often just missing binaries in CI)"
-          }
+          for unit in systemd/homevpn@.service systemd/homevpn-web.service; do
+            cp "$unit" /tmp/
+            systemd-analyze verify "/tmp/$(basename "$unit")" || \
+              echo "::warning::systemd-analyze reported issues for $unit (often missing binaries in CI)"
+          done
+
+  web-tests:
+    name: Web panel API tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install qrencode
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq qrencode
+
+      - name: Run the API test suite
+        run: python3 tests/test_web.py -v
 
   docs:
     name: Docs sanity
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Every doc link resolves
+      - name: Every relative markdown link resolves
         run: |
           status=0
           for f in README.md docs/*.md; do
-            # Extract relative markdown links and check the target exists.
             grep -oE '\]\([^)#][^)]*\)' "$f" | sed -E 's/^\]\(//; s/\)$//' | while read -r link; do
               case "$link" in
                 http*|mailto:*) continue ;;

@@ -48,6 +48,13 @@ Server
   set-port <port>                  Change the WireGuard listen port
   update                           git pull + re-run the installer
 
+Web admin panel
+  web status                       Show whether the panel is running and where
+  web enable [--port <tcp>]        Install and start the panel (default port 6067)
+  web disable                      Stop and remove the panel
+  web reset-password               Set a new panel password
+  web url                          Print the panel URL and username
+
 Maintenance
   uninstall [--purge]              Remove the service (keeps a tar backup)
   version                          Print the version
@@ -57,6 +64,7 @@ Examples
   sudo hvctl add-client laptop --dns 8.8.8.8
   sudo hvctl remove-client phone
   sudo hvctl doctor
+  sudo hvctl web enable
 EOF
 }
 
@@ -438,6 +446,137 @@ cmd_uninstall() {
 }
 
 # ---------------------------------------------------------------------------
+# web - administer the optional browser UI
+# ---------------------------------------------------------------------------
+WEB_ENV_FILE="/etc/homevpn/web.env"
+WEB_SERVICE="homevpn-web"
+
+web_port() {
+  local p=""
+  [ -r "$WEB_ENV_FILE" ] && p="$(sed -n 's/^WEB_PORT=//p' "$WEB_ENV_FILE" | head -1 | tr -d '"')"
+  printf '%s' "${p:-6067}"
+}
+
+web_url() {
+  local lan ifc
+  ifc="$(detect_lan_iface || true)"
+  lan="$(detect_lan_ip "${ifc:-}" || true)"
+  printf 'http://%s:%s/' "${lan:-localhost}" "$(web_port)"
+}
+
+cmd_web() {
+  local sub="${1:-status}"
+  [ $# -gt 0 ] && shift || true
+
+  case "$sub" in
+    status)
+      # Check the unit file, not systemd's view of it: 'list-unit-files'
+      # reports nothing when systemd is degraded, which would wrongly say the
+      # panel is missing while it is installed and running.
+      if [ ! -f /etc/systemd/system/homevpn-web.service ] && [ ! -f "$WEB_ENV_FILE" ]; then
+        warn "The web panel is not installed."
+        printf '  Enable it with:  sudo hvctl web enable\n'
+        return 1
+      fi
+      local state
+      state="$(systemctl is-active "$WEB_SERVICE" 2>/dev/null || echo unknown)"
+      printf '\nHomeVPN web panel\n=================\n'
+      printf 'State    : %s\n' "$state"
+      printf 'URL      : %s\n' "$(web_url)"
+      printf 'Port     : %s/tcp\n' "$(web_port)"
+      printf 'User     : %s\n' "$(sed -n 's/^WEB_USER=//p' "$WEB_ENV_FILE" 2>/dev/null | head -1 | tr -d '"')"
+      printf 'Config   : %s\n' "$WEB_ENV_FILE"
+      local mem
+      mem="$(systemctl show -p MemoryCurrent --value "$WEB_SERVICE" 2>/dev/null || true)"
+      case "$mem" in ''|*[!0-9]*) : ;; *) printf 'Memory   : %s\n' "$(human_bytes "$mem")" ;; esac
+      printf '\n'
+      ;;
+
+    enable)
+      require_root
+      local port="6067"
+      while [ $# -gt 0 ]; do
+        case "$1" in
+          --port)   port="${2:?--port needs a value}"; shift 2 ;;
+          --port=*) port="${1#*=}"; shift ;;
+          *)        die "Unknown option: $1" ;;
+        esac
+      done
+      log "Enabling the web panel on port ${port}"
+      # The installer owns all of the wiring (user, credentials, sudo rule,
+      # unit); re-running it with --with-web is the supported path.
+      local repo="${INSTALL_DIR}"
+      [ -r "${INSTALL_DIR}/.repo-path" ] && repo="$(cat "${INSTALL_DIR}/.repo-path")"
+      if [ -x "${repo}/install.sh" ]; then
+        "${repo}/install.sh" --yes --with-web --web-port "$port" --skip-apt
+      else
+        die "install.sh not found in ${repo}; re-clone the repo and run sudo ./install.sh --with-web"
+      fi
+      ;;
+
+    disable)
+      require_root
+      systemctl disable --now "$WEB_SERVICE" >/dev/null 2>&1 || true
+      rm -f /etc/systemd/system/homevpn-web.service /etc/sudoers.d/homevpn-web
+      systemctl daemon-reload
+      ok "Web panel stopped and disabled (configuration kept in ${WEB_ENV_FILE})"
+      dim "  Re-enable with: sudo hvctl web enable"
+      ;;
+
+    reset-password)
+      require_root
+      [ -f "$WEB_ENV_FILE" ] || die "No ${WEB_ENV_FILE}; enable the panel first: sudo hvctl web enable"
+      local pw=""
+      # Accept a piped password (automation) as well as an interactive prompt.
+      if [ -t 0 ]; then
+        read -r -s -p "New password (empty = generate one): " pw || true; echo
+      else
+        IFS= read -r pw || true
+      fi
+      pw="${pw%$'\r'}"
+      if [ -z "$pw" ]; then
+        pw="$(head -c 18 /dev/urandom | base64 | tr -d '/+=' | head -c 20)"
+        printf 'Generated password: %s\n' "$pw"
+      fi
+      # Rewrite only the WEB_PASSWORD line, preserving everything else.
+      local tmp="${WEB_ENV_FILE}.tmp.$$"
+      ( umask 077
+        awk -v pw="$pw" '
+          /^WEB_PASSWORD=/ { print "WEB_PASSWORD=" pw; done=1; next }
+          { print }
+          END { if (!done) print "WEB_PASSWORD=" pw }
+        ' "$WEB_ENV_FILE" > "$tmp" )
+      chmod 0640 "$tmp"
+      chown root:homevpn "$tmp" 2>/dev/null || true
+      mv -f "$tmp" "$WEB_ENV_FILE"
+      systemctl restart "$WEB_SERVICE" 2>/dev/null || true
+      ok "Password updated and the panel restarted"
+      printf '  URL  : %s\n' "$(web_url)"
+      printf '  User : %s\n' "$(sed -n 's/^WEB_USER=//p' "$WEB_ENV_FILE" | head -1 | tr -d '"')"
+      ;;
+
+    url)
+      printf '%s\n' "$(web_url)"
+      ;;
+
+    ''|-h|--help|help)
+      cat <<'EOF'
+hvctl web - manage the optional web admin panel
+
+  hvctl web status              Show state, URL, username, memory use
+  hvctl web enable [--port N]   Install and start the panel (default 6067)
+  hvctl web disable             Stop and disable it (keeps the config)
+  hvctl web reset-password      Set a new password
+  hvctl web url                 Print just the URL
+EOF
+      ;;
+    *)
+      die "Unknown 'web' subcommand: ${sub} (try: hvctl web help)"
+      ;;
+  esac
+}
+
+# ---------------------------------------------------------------------------
 # Dispatch
 # ---------------------------------------------------------------------------
 cmd="${1:-}"
@@ -458,6 +597,7 @@ case "$cmd" in
   set-endpoint)  cmd_set_endpoint "$@" ;;
   set-port)      cmd_set_port "$@" ;;
   update)        cmd_update "$@" ;;
+  web)           cmd_web "$@" ;;
   uninstall)     cmd_uninstall "$@" ;;
   version|-V)    printf 'hvctl %s\n' "$HV_VERSION" ;;
   ''|-h|--help|help) usage ;;

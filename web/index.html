@@ -1,0 +1,427 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>HomeVPN 管理面板</title>
+<style>
+  :root {
+    --bg: #0f1115;
+    --panel: #171a21;
+    --panel-2: #1e222b;
+    --line: #2a2f3a;
+    --text: #e6e9ef;
+    --muted: #8b93a7;
+    --accent: #4c8dff;
+    --green: #3ecf8e;
+    --red: #ff5c5c;
+    --amber: #f0b429;
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      --bg: #f4f6fa; --panel: #ffffff; --panel-2: #f0f3f8; --line: #dde3ec;
+      --text: #1a1f2b; --muted: #5e6779; --accent: #2f6fe0;
+      --green: #17945f; --red: #d63b3b; --amber: #a96f00;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 14px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI",
+          "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+  a { color: var(--accent); }
+  code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+
+  header {
+    display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+    padding: 14px 20px; border-bottom: 1px solid var(--line); background: var(--panel);
+    position: sticky; top: 0; z-index: 10;
+  }
+  header h1 { font-size: 16px; margin: 0; font-weight: 600; letter-spacing: .2px; }
+  header .spacer { flex: 1; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+  .dot.on { background: var(--green); box-shadow: 0 0 0 3px rgba(62,207,142,.15); }
+  .dot.off { background: var(--red); box-shadow: 0 0 0 3px rgba(255,92,92,.15); }
+
+  main { max-width: 1180px; margin: 0 auto; padding: 20px; }
+
+  .cards { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); margin-bottom: 20px; }
+  .card {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px;
+  }
+  .card .k { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .4px; }
+  .card .v { font-size: 20px; font-weight: 600; margin-top: 4px; word-break: break-all; }
+  .card .v.small { font-size: 14px; font-weight: 500; }
+
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; margin-bottom: 20px; overflow: hidden; }
+  section > h2 {
+    font-size: 14px; margin: 0; padding: 12px 16px; border-bottom: 1px solid var(--line);
+    background: var(--panel-2); font-weight: 600;
+  }
+  section > .body { padding: 16px; }
+
+  table { width: 100%; border-collapse: collapse; }
+  th, td { padding: 10px 12px; text-align: left; border-bottom: 1px solid var(--line); vertical-align: middle; }
+  th { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .4px; font-weight: 600; }
+  tr:last-child td { border-bottom: none; }
+  td.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .name { font-weight: 600; }
+  .muted { color: var(--muted); }
+  .pill {
+    display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px;
+    border: 1px solid var(--line); background: var(--panel-2);
+  }
+  .pill.on { color: var(--green); border-color: rgba(62,207,142,.35); background: rgba(62,207,142,.08); }
+  .pill.off { color: var(--muted); }
+
+  button, .btn {
+    font: inherit; cursor: pointer; border-radius: 8px; border: 1px solid var(--line);
+    background: var(--panel-2); color: var(--text); padding: 7px 12px; text-decoration: none;
+    display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;
+  }
+  button:hover, .btn:hover { border-color: var(--accent); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.danger { color: var(--red); border-color: rgba(255,92,92,.35); }
+  button.danger:hover { background: rgba(255,92,92,.1); }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  .row-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+
+  form.inline { display: flex; gap: 10px; flex-wrap: wrap; align-items: flex-end; }
+  label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+  input {
+    font: inherit; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line);
+    background: var(--bg); color: var(--text); min-width: 160px;
+  }
+  input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+  #toast {
+    position: fixed; right: 20px; bottom: 20px; max-width: min(420px, calc(100vw - 40px));
+    padding: 12px 16px; border-radius: 10px; border: 1px solid var(--line);
+    background: var(--panel); box-shadow: 0 8px 30px rgba(0,0,0,.25);
+    transform: translateY(20px); opacity: 0; pointer-events: none; transition: .18s ease;
+    z-index: 50;
+  }
+  #toast.show { transform: none; opacity: 1; }
+  #toast.err { border-color: rgba(255,92,92,.5); }
+  #toast.ok { border-color: rgba(62,207,142,.45); }
+
+  dialog {
+    border: 1px solid var(--line); border-radius: 12px; background: var(--panel);
+    color: var(--text); padding: 0; max-width: min(560px, calc(100vw - 32px)); width: 100%;
+  }
+  dialog::backdrop { background: rgba(0,0,0,.55); }
+  dialog .head { padding: 14px 16px; border-bottom: 1px solid var(--line); font-weight: 600; }
+  dialog .body { padding: 16px; }
+  dialog .foot { padding: 12px 16px; border-top: 1px solid var(--line); display: flex; gap: 8px; justify-content: flex-end; }
+  dialog img { display: block; margin: 0 auto; background: #fff; padding: 10px; border-radius: 10px; image-rendering: pixelated; width: 260px; height: 260px; }
+  pre {
+    background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 12px;
+    overflow: auto; max-height: 260px; font-size: 12px; margin: 12px 0 0;
+  }
+  .hint { color: var(--muted); font-size: 12px; margin-top: 10px; }
+  .empty { color: var(--muted); padding: 24px; text-align: center; }
+  @media (max-width: 720px) {
+    .hide-sm { display: none; }
+    th, td { padding: 8px; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <span id="statusDot" class="dot off"></span>
+  <h1>HomeVPN 管理面板</h1>
+  <span id="headerInfo" class="muted" style="font-size:12px"></span>
+  <span class="spacer"></span>
+  <button id="refreshBtn" title="立即刷新">刷新</button>
+</header>
+
+<main>
+  <div class="cards" id="cards"></div>
+
+  <section>
+    <h2>服务器</h2>
+    <div class="body" id="serverBody"><span class="muted">加载中…</span></div>
+  </section>
+
+  <section>
+    <h2>新增客户端</h2>
+    <div class="body">
+      <form class="inline" id="addForm" autocomplete="off">
+        <label>名称
+          <input id="newName" name="name" placeholder="例如 phone" pattern="[A-Za-z0-9][A-Za-z0-9._\-]{0,31}" required>
+        </label>
+        <label>DNS（可选）
+          <input id="newDns" name="dns" placeholder="1.1.1.1" inputmode="decimal">
+        </label>
+        <button class="primary" type="submit" id="addBtn">创建并显示二维码</button>
+      </form>
+      <p class="hint">名称只能用字母、数字、点、横线、下划线，1–32 个字符。创建后立即生效。</p>
+    </div>
+  </section>
+
+  <section>
+    <h2>客户端 <span id="clientCount" class="muted" style="font-weight:400"></span></h2>
+    <div id="tableWrap">
+      <div class="empty">加载中…</div>
+    </div>
+  </section>
+</main>
+
+<div id="toast"></div>
+
+<dialog id="qrDlg">
+  <div class="head">扫描二维码添加 <span id="qrName"></span></div>
+  <div class="body">
+    <img id="qrImg" alt="WireGuard 二维码">
+    <p class="hint">用 WireGuard App 的「+」→「扫描二维码」导入。配置文件也在下面，可直接复制。</p>
+    <pre id="qrConf"></pre>
+  </div>
+  <div class="foot">
+    <a class="btn" id="qrDownload" download>下载配置</a>
+    <a class="btn" id="qrPng" download>下载二维码</a>
+    <button type="button" onclick="document.getElementById('qrDlg').close()">关闭</button>
+  </div>
+</dialog>
+
+<script>
+"use strict";
+
+const $ = (id) => document.getElementById(id);
+
+function toast(msg, kind) {
+  const el = $("toast");
+  el.textContent = msg;
+  el.className = "show " + (kind || "");
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => { el.className = ""; }, kind === "err" ? 6000 : 3000);
+}
+
+function fmtBytes(n) {
+  if (!n) return "0 B";
+  const u = ["B", "KiB", "MiB", "GiB", "TiB"];
+  let i = 0, v = n;
+  while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+  return (i === 0 ? v : v.toFixed(2)) + " " + u[i];
+}
+
+function fmtAge(sec) {
+  if (sec === null || sec === undefined || sec < 0) return "从未";
+  if (sec < 60) return sec + " 秒前";
+  if (sec < 3600) return Math.floor(sec / 60) + " 分钟前";
+  if (sec < 86400) return Math.floor(sec / 3600) + " 小时前";
+  return Math.floor(sec / 86400) + " 天前";
+}
+
+function esc(s) {
+  return String(s ?? "").replace(/[&<>"']/g, (c) => (
+    { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]
+  ));
+}
+
+async function api(path, opts = {}) {
+  const res = await fetch(path, {
+    credentials: "same-origin",
+    ...opts,
+    headers: { "X-HomeVPN": "1", ...(opts.headers || {}) },
+  });
+  if (res.status === 401) {
+    // The browser already holds credentials; a 401 here means they are wrong.
+    toast("认证失败：用户名或密码不正确", "err");
+    throw new Error("unauthorized");
+  }
+  const type = res.headers.get("Content-Type") || "";
+  if (!type.includes("application/json")) {
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    return null;
+  }
+  const data = await res.json();
+  if (!res.ok || data.ok === false) {
+    throw new Error(data.error || ("HTTP " + res.status));
+  }
+  return data;
+}
+
+function renderStatus(st) {
+  $("statusDot").className = "dot " + (st.up ? "on" : "off");
+  $("headerInfo").textContent = st.up
+    ? `${st.iface} · ${st.listen_port}/udp · ${st.active}/${st.peers} 在线`
+    : "隧道未运行";
+
+  const cards = [
+    ["状态", st.up ? "运行中" : "已停止", st.up ? "on" : "off"],
+    ["在线客户端", `${st.active} / ${st.peers}`, ""],
+    ["总下行", fmtBytes(st.rx), ""],
+    ["总上行", fmtBytes(st.tx), ""],
+  ];
+  $("cards").innerHTML = cards.map(([k, v, cls]) => `
+    <div class="card">
+      <div class="k">${esc(k)}</div>
+      <div class="v ${cls === "on" ? "" : ""}" style="${cls === "on" ? "color:var(--green)" : cls === "off" ? "color:var(--red)" : ""}">${esc(v)}</div>
+    </div>`).join("");
+
+  const mem = st.mem ? fmtBytes(st.mem) : "—";
+  const rows = [
+    ["公网地址", st.endpoint || "（未设置，创建客户端时自动探测）", st.endpoint ? st.endpoint : ""],
+    ["公网 IPv4", st.public_ip || "未检测到", ""],
+    ["监听端口", st.listen_port + "/udp", ""],
+    ["隧道网段", st.tunnel_net, ""],
+    ["服务器内网地址", st.tunnel_addr || "—", ""],
+    ["服务器公钥", st.server_pub || "—", "mono"],
+    ["服务占用内存", mem, ""],
+    ["MTU", st.mtu, ""],
+    ["客户端 AllowedIPs", st.allowed_ips, "mono"],
+    ["下发 DNS", st.client_dns || "（不下发）", ""],
+    ["版本", st.version, ""],
+  ];
+  $("serverBody").innerHTML = `
+    <table>
+      ${rows.map(([k, v, cls]) => `
+        <tr><td class="muted" style="width:38%">${esc(k)}</td>
+            <td class="${cls === "mono" ? "mono" : ""}" style="word-break:break-all">${esc(v)}</td></tr>`).join("")}
+    </table>`;
+}
+
+function renderClients(clients) {
+  $("clientCount").textContent = clients.length ? `（${clients.length}）` : "";
+  if (!clients.length) {
+    $("tableWrap").innerHTML = `<div class="empty">还没有客户端。用上面的表单创建一个。</div>`;
+    return;
+  }
+  const rows = clients.map((c) => `
+    <tr data-name="${esc(c.name)}">
+      <td>
+        <div class="name">${esc(c.name)}</div>
+        <div class="muted mono" style="font-size:11px">${esc(c.public_key.slice(0, 16))}…</div>
+      </td>
+      <td class="mono hide-sm">${esc(c.ip)}</td>
+      <td>
+        <span class="pill ${c.online ? "on" : "off"}">${c.online ? "在线" : "离线"}</span>
+        <div class="muted" style="font-size:11px;margin-top:2px">${esc(fmtAge(c.handshake_age))}</div>
+      </td>
+      <td class="num hide-sm">${esc(fmtBytes(c.rx))}</td>
+      <td class="num hide-sm">${esc(fmtBytes(c.tx))}</td>
+      <td class="hide-sm muted mono" style="font-size:11px">${esc(c.endpoint || "—")}</td>
+      <td>
+        <div class="row-actions">
+          <button type="button" data-act="qr" data-name="${esc(c.name)}">二维码</button>
+          <a class="btn" href="/api/clients/${encodeURIComponent(c.name)}.conf" download>下载配置</a>
+          <button type="button" class="danger" data-act="del" data-name="${esc(c.name)}">删除</button>
+        </div>
+      </td>
+    </tr>`).join("");
+
+  $("tableWrap").innerHTML = `
+    <table>
+      <thead>
+        <tr>
+          <th>名称</th>
+          <th class="hide-sm">隧道 IP</th>
+          <th>状态</th>
+          <th class="num hide-sm">下行</th>
+          <th class="num hide-sm">上行</th>
+          <th class="hide-sm">来源地址</th>
+          <th>操作</th>
+        </tr>
+      </thead>
+      <tbody>${rows}</tbody>
+    </table>`;
+}
+
+async function refresh() {
+  try {
+    const [s, c] = await Promise.all([api("/api/status"), api("/api/clients")]);
+    renderStatus(s.status);
+    renderClients(c.clients);
+  } catch (e) {
+    if (e.message !== "unauthorized") toast("刷新失败：" + e.message, "err");
+  }
+}
+
+function showQr(name, blobUrl, confText) {
+  $("qrName").textContent = name;
+  $("qrImg").src = blobUrl;
+  $("qrConf").textContent = confText;
+  $("qrDownload").href = "/api/clients/" + encodeURIComponent(name) + ".conf";
+  $("qrDownload").setAttribute("download", name + ".conf");
+  $("qrPng").href = blobUrl;
+  $("qrPng").setAttribute("download", name + "-qr.png");
+  $("qrDlg").showModal();
+}
+
+async function openQr(name) {
+  try {
+    const res = await fetch("/api/clients/" + encodeURIComponent(name) + ".png", {
+      credentials: "same-origin",
+      headers: { "X-HomeVPN": "1" },
+    });
+    if (!res.ok) {
+      let msg = "HTTP " + res.status;
+      try { const j = await res.json(); msg = j.error || msg; } catch (_) {}
+      throw new Error(msg);
+    }
+    const blob = await res.blob();
+    const confRes = await fetch("/api/clients/" + encodeURIComponent(name) + ".conf", {
+      credentials: "same-origin", headers: { "X-HomeVPN": "1" },
+    });
+    const confText = confRes.ok ? await confRes.text() : "";
+    showQr(name, URL.createObjectURL(blob), confText);
+  } catch (e) {
+    toast("获取二维码失败：" + e.message, "err");
+  }
+}
+
+$("addForm").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const name = $("newName").value.trim();
+  const dns = $("newDns").value.trim();
+  if (!name) return;
+  $("addBtn").disabled = true;
+  try {
+    const data = await api("/api/clients", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, dns }),
+    });
+    $("newName").value = "";
+    $("newDns").value = "";
+    toast(`客户端 ${name} 已创建`, "ok");
+    await refresh();
+    await openQr(name);
+    void data;
+  } catch (e) {
+    if (e.message !== "unauthorized") toast("创建失败：" + e.message, "err");
+  } finally {
+    $("addBtn").disabled = false;
+  }
+});
+
+$("tableWrap").addEventListener("click", async (ev) => {
+  const btn = ev.target.closest("button[data-act]");
+  if (!btn) return;
+  const name = btn.dataset.name;
+  if (btn.dataset.act === "qr") {
+    await openQr(name);
+  } else if (btn.dataset.act === "del") {
+    if (!confirm(`删除客户端「${name}」？\n\n它的密钥会立即失效，该设备将无法再连接。\n此操作不可撤销。`)) return;
+    btn.disabled = true;
+    try {
+      await api("/api/clients/" + encodeURIComponent(name), { method: "DELETE" });
+      toast(`客户端 ${name} 已删除`, "ok");
+      await refresh();
+    } catch (e) {
+      if (e.message !== "unauthorized") toast("删除失败：" + e.message, "err");
+      btn.disabled = false;
+    }
+  }
+});
+
+$("refreshBtn").addEventListener("click", refresh);
+
+refresh();
+setInterval(refresh, 5000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
+</script>
+</body>
+</html>

@@ -1,0 +1,53 @@
+[Unit]
+Description=HomeVPN web panel (port 6067)
+Documentation=https://github.com/luotao9728/homevpn
+After=network-online.target homevpn@wg0.service
+Wants=network-online.target
+# The panel stays useful when the tunnel is down (it reports the status), so a
+# failed homevpn@wg0 must never keep the panel from starting.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+# Runs unprivileged. Privileged work goes through scripts/web-helper.sh via a
+# single sudoers rule; see docs/05-web-panel.md.
+User=homevpn
+Group=homevpn
+
+ExecStartPre=/usr/bin/python3 /opt/homevpn/web/homevpn-web.py --check-config
+ExecStart=/usr/bin/python3 /opt/homevpn/web/homevpn-web.py
+
+# Sandboxing. Note: /etc must stay writable for the helper (which runs as root
+# through sudo inside this same namespace), so only the two directories it
+# needs are re-opened for writing.
+ProtectSystem=full
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=no
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+# wg(8) talks to the kernel over netlink, so AF_NETLINK must stay allowed.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+ReadWritePaths=/etc/wireguard /etc/homevpn /run
+UMask=0027
+
+# Small footprint: the Pi runs other services too.
+MemoryMax=128M
+MemoryHigh=96M
+Nice=8
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+CPUWeight=40
+
+Restart=on-failure
+RestartSec=3s
+
+[Install]
+WantedBy=multi-user.target

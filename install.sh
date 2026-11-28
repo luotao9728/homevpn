@@ -45,6 +45,10 @@ DO_FIREWALL="ask"     # ask | 1 | 0
 DO_START=1
 SKIP_APT=0
 PUBLIC_IP=""
+ENABLE_WEB="ask"      # ask | 1 | 0
+WEB_PORT="6067"
+WEB_USER="admin"
+WEB_PASSWORD=""
 
 usage() {
   cat <<'EOF'
@@ -61,6 +65,11 @@ Usage: sudo ./install.sh [options]
   --reset-config      Regenerate the env file and wg0.conf (rotates server key)
   --open-firewall     Open the UDP port without asking
   --no-firewall       Never touch firewall rules
+  --with-web          Install the web admin panel without asking
+  --no-web            Do not install the web admin panel
+  --web-port <tcp>    Web panel HTTP port                (default 6067)
+  --web-user <name>   Web panel username                 (default admin)
+  --web-password <pw> Web panel password (default: generated)
   --skip-apt          Assume packages are already installed
   --no-start          Install files only, do not start the service
   -y, --yes           Answer "yes" to every prompt (unattended install)
@@ -84,6 +93,14 @@ while [ $# -gt 0 ]; do
     --mtu)           MTU="${2:?--mtu needs a value}"; shift 2 ;;
     --mtu=*)         MTU="${1#*=}"; shift ;;
     --reset-config)  RESET_CONFIG=1; shift ;;
+    --with-web)      ENABLE_WEB=1; shift ;;
+    --no-web)        ENABLE_WEB=0; shift ;;
+    --web-port)      WEB_PORT="${2:?--web-port needs a value}"; shift 2 ;;
+    --web-port=*)    WEB_PORT="${1#*=}"; shift ;;
+    --web-user)      WEB_USER="${2:?--web-user needs a value}"; shift 2 ;;
+    --web-user=*)    WEB_USER="${1#*=}"; shift ;;
+    --web-password)  WEB_PASSWORD="${2-}"; shift 2 ;;
+    --web-password=*) WEB_PASSWORD="${1#*=}"; shift ;;
     --open-firewall) DO_FIREWALL=1; shift ;;
     --no-firewall)   DO_FIREWALL=0; shift ;;
     --skip-apt)      SKIP_APT=1; shift ;;
@@ -184,13 +201,18 @@ install -d -m 0755 "$INSTALL_DIR" \
                    "${INSTALL_DIR}/scripts" \
                    "${INSTALL_DIR}/config" \
                    "${INSTALL_DIR}/systemd" \
-                   "${INSTALL_DIR}/docs"
+                   "${INSTALL_DIR}/docs" \
+                   "${INSTALL_DIR}/web"
 
-install -m 0755 "${REPO_DIR}/scripts/lib.sh"      "${INSTALL_DIR}/scripts/lib.sh"
-install -m 0755 "${REPO_DIR}/scripts/hvctl.sh"    "${INSTALL_DIR}/scripts/hvctl.sh"
-install -m 0755 "${REPO_DIR}/scripts/doctor.sh"   "${INSTALL_DIR}/scripts/doctor.sh"
+install -m 0755 "${REPO_DIR}/scripts/lib.sh"         "${INSTALL_DIR}/scripts/lib.sh"
+install -m 0755 "${REPO_DIR}/scripts/hvctl.sh"       "${INSTALL_DIR}/scripts/hvctl.sh"
+install -m 0755 "${REPO_DIR}/scripts/doctor.sh"      "${INSTALL_DIR}/scripts/doctor.sh"
+install -m 0755 "${REPO_DIR}/scripts/web-helper.sh"  "${INSTALL_DIR}/scripts/web-helper.sh"
+install -m 0755 "${REPO_DIR}/web/homevpn-web.py"     "${INSTALL_DIR}/web/homevpn-web.py"
+install -m 0644 "${REPO_DIR}/web/index.html"         "${INSTALL_DIR}/web/index.html"
 install -m 0644 "${REPO_DIR}/config/homevpn.env.example" "${INSTALL_DIR}/config/homevpn.env.example"
 install -m 0644 "${REPO_DIR}/systemd/homevpn@.service"   "${INSTALL_DIR}/systemd/homevpn@.service"
+install -m 0644 "${REPO_DIR}/systemd/homevpn-web.service" "${INSTALL_DIR}/systemd/homevpn-web.service"
 install -m 0644 "${REPO_DIR}/VERSION"                    "${INSTALL_DIR}/VERSION"
 
 # Keep the repo around so 'hvctl update' (git pull) works from the checkout.
@@ -455,6 +477,131 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# Web admin panel (optional)
+# ---------------------------------------------------------------------------
+WEB_ETC_DIR="/etc/homevpn"
+WEB_ENV_FILE="${WEB_ETC_DIR}/web.env"
+WEB_SERVICE_USER="homevpn"
+WEB_INSTALLED=0
+WEB_GENERATED_PASSWORD=""
+
+install_web_panel() {
+  WEB_INSTALLED=1
+
+  # A dedicated, unprivileged account runs the panel. It has no shell and owns
+  # nothing except the directory tree it reads.
+  if ! id -u "$WEB_SERVICE_USER" >/dev/null 2>&1; then
+    log "Creating the ${WEB_SERVICE_USER} system user"
+    useradd --system --no-create-home --home-dir /nonexistent \
+            --shell /usr/sbin/nologin --comment "HomeVPN web panel" "$WEB_SERVICE_USER" \
+      || die "Could not create the ${WEB_SERVICE_USER} user."
+    ok "Created user ${WEB_SERVICE_USER}"
+  fi
+
+  # --- credentials ---------------------------------------------------------
+  install -d -m 0750 "$WEB_ETC_DIR"
+  local existing_pw=""
+  if [ -f "$WEB_ENV_FILE" ]; then
+    existing_pw="$(sed -n 's/^WEB_PASSWORD=//p' "$WEB_ENV_FILE" | head -1 | sed 's/^"//; s/"$//')"
+  fi
+
+  local pw="$WEB_PASSWORD"
+  if [ -z "$pw" ]; then
+    if [ -n "$existing_pw" ]; then
+      pw="$existing_pw"
+      [ -n "$WEB_USER" ] || WEB_USER="$(sed -n 's/^WEB_USER=//p' "$WEB_ENV_FILE" | head -1 | sed 's/^"//; s/"$//')"
+    else
+      pw="$(head -c 18 /dev/urandom | base64 | tr -d '/+=' | head -c 20)"
+      WEB_GENERATED_PASSWORD="$pw"
+    fi
+  fi
+  [ -n "$WEB_USER" ] || WEB_USER="admin"
+
+  local tmp="${WEB_ENV_FILE}.tmp.$$"
+  ( umask 077; cat > "$tmp" <<EOF
+# HomeVPN web panel configuration
+# Generated $(date -u +%Y-%m-%dT%H:%M:%SZ).
+# Change the password with:  sudo hvctl web reset-password
+WEB_HOST=0.0.0.0
+WEB_PORT=${WEB_PORT}
+WEB_USER=${WEB_USER}
+WEB_PASSWORD=${pw}
+# Optional TLS: set both to serve HTTPS instead of HTTP.
+WEB_TLS_CERT=
+WEB_TLS_KEY=
+EOF
+  )
+  chmod 0640 "$tmp"
+  chown root:"$WEB_SERVICE_USER" "$tmp" 2>/dev/null || true
+  mv -f "$tmp" "$WEB_ENV_FILE"
+  ok "Wrote ${WEB_ENV_FILE}"
+
+  # The panel user must be able to read the credentials but not modify them.
+  chgrp "$WEB_SERVICE_USER" "$WEB_ENV_FILE" /etc/homevpn 2>/dev/null || true
+
+  # --- sudoers: allow exactly one helper script ----------------------------
+  cat > /etc/sudoers.d/homevpn-web <<EOF
+# HomeVPN web panel: the unprivileged service may run exactly this one
+# helper, with no password, and nothing else.
+${WEB_SERVICE_USER} ALL=(root) NOPASSWD: ${INSTALL_DIR}/scripts/web-helper.sh
+EOF
+  chmod 0440 /etc/sudoers.d/homevpn-web
+  if have_cmd visudo && ! visudo -c -q >/dev/null 2>&1; then
+    rm -f /etc/sudoers.d/homevpn-web
+    die "The generated sudoers rule failed validation; the panel was not enabled."
+  fi
+  ok "Installed the sudo rule for the panel helper"
+
+  # qrencode is what renders the downloadable QR codes.
+  if ! have_cmd qrencode && [ "$SKIP_APT" -eq 0 ]; then
+    apt-get install -y -qq --no-install-recommends qrencode >/dev/null 2>&1 || true
+  fi
+
+  # --- systemd -------------------------------------------------------------
+  install -m 0644 "${REPO_DIR}/systemd/homevpn-web.service" /etc/systemd/system/homevpn-web.service
+  systemctl daemon-reload
+  ok "Installed systemd unit homevpn-web"
+
+  # Let the panel user traverse into the install dir and read what it needs.
+  chmod 0755 "$INSTALL_DIR" 2>/dev/null || true
+
+  if [ "$DO_START" -eq 1 ]; then
+    systemctl enable homevpn-web >/dev/null 2>&1 || true
+    systemctl restart homevpn-web
+    sleep 1
+    if systemctl is-active --quiet homevpn-web; then
+      ok "Web panel is running on port ${WEB_PORT}"
+    else
+      err "The web panel failed to start."
+      journalctl -u homevpn-web -n 20 --no-pager || true
+    fi
+  else
+    warn "Web panel installed but not started (--no-start)."
+  fi
+}
+
+case "$ENABLE_WEB" in
+  ask)
+    if [ -t 0 ] && [ "${HV_ASSUME_YES:-0}" != "1" ]; then
+      printf '\n'
+      log "Web admin panel"
+      dim "  A small browser UI to add/remove clients and watch their status."
+      dim "  Runs on port ${WEB_PORT} with a username and password."
+      if confirm "Install the web admin panel?" y; then
+        install_web_panel
+      else
+        dim "  Skipped. Enable later with: sudo hvctl web enable"
+      fi
+    else
+      # Unattended install: only add the panel when explicitly asked.
+      if [ "$ENABLE_WEB" = "1" ]; then install_web_panel; fi
+    fi
+    ;;
+  1) install_web_panel ;;
+  0) dim "  Web panel not installed (--no-web)." ;;
+esac
+
+# ---------------------------------------------------------------------------
 # Done
 # ---------------------------------------------------------------------------
 printf '\n'
@@ -463,11 +610,26 @@ printf '\n'
 printf '  Server public key : %s\n' "$SPUB"
 printf '  Configuration     : %s\n' "$HV_ENV_FILE"
 printf '  Tunnel config     : %s\n' "$SERVER_CONF"
+if [ "$WEB_INSTALLED" -eq 1 ]; then
+  printf '  Web panel         : http://%s:%s/  (user: %s)\n' \
+    "${LAN_IP:-<this Pi>}" "$WEB_PORT" "$WEB_USER"
+fi
 printf '\n'
 printf '  %sNext steps%s\n' "$_c_blu" "$_c_reset"
 printf '  1. On your router, forward UDP %s -> %s (this Pi).\n' "$HV_LISTEN_PORT" "${LAN_IP:-<this Pi>}"
 printf "     Give the Pi a DHCP reservation so the rule never goes stale.\n"
-printf '  2. Create a client:      sudo hvctl add-client phone\n'
+if [ "$WEB_INSTALLED" -eq 1 ]; then
+  printf '  2. Open the panel:  http://%s:%s/   (user %s)\n' "${LAN_IP:-<this Pi>}" "$WEB_PORT" "$WEB_USER"
+  if [ -n "$WEB_GENERATED_PASSWORD" ]; then
+    printf '     Generated password: %s\n' "$WEB_GENERATED_PASSWORD"
+    printf '     %sWrite it down now - it is also in %s%s\n' "$_c_yel" "$WEB_ENV_FILE" "$_c_reset"
+    printf '     Change it later with:  sudo hvctl web reset-password\n'
+  else
+    printf '     Use your existing password (in %s)\n' "$WEB_ENV_FILE"
+  fi
+else
+  printf '  2. Create a client:      sudo hvctl add-client phone\n'
+fi
 printf '  3. Scan the QR code with the WireGuard app, then connect.\n'
 printf '  4. Verify:               sudo hvctl doctor\n'
 printf '\n'

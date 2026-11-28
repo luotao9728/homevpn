@@ -25,6 +25,7 @@
 - [第 1 步：在树莓派上安装](#第-1-步在树莓派上安装)
 - [第 2 步：路由器端口转发](#第-2-步路由器端口转发)
 - [第 3 步：创建客户端并连接](#第-3-步创建客户端并连接)
+- [Web 管理面板（可选）](#web-管理面板可选)
 - [常用命令](#常用命令)
 - [它会不会影响树莓派上的其他服务](#它会不会影响树莓派上的其他服务)
 - [实际速度大概是多少](#实际速度大概是多少)
@@ -205,6 +206,49 @@ phone            10.66.66.2     12s ago       4.21 MiB    18.90 MiB   198.51.100
 
 ---
 
+## Web 管理面板（可选）
+
+不想敲命令的话，可以开一个浏览器管理界面（**默认端口 6067**）：
+
+```bash
+sudo ./install.sh --with-web        # 安装时一起装
+# 或已经装过：
+sudo hvctl web enable
+```
+
+打开 `http://<树莓派局域网IP>:6067/`，用安装时打印的用户名/密码登录，就能：
+
+- 看隧道状态、在线人数、总流量、服务器公钥、内存占用；
+- 看每个用户的隧道 IP、在线状态、最后握手时间、收发流量、来源地址；
+- **添加**用户 → 当场弹出二维码，也可以直接**下载二维码 PNG** 或 **下载 .conf 文件**；
+- **删除**用户 → 立即吊销，无需重启。
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│ ● HomeVPN 管理面板          wg0 · 6066/udp · 2/3 在线  刷新 │
+├──────────┬──────────┬──────────┬──────────┐                 │
+│ 运行中   │ 2 / 3    │ 1.24 GiB │ 386 MiB  │                 │
+├──────────┴──────────┴──────────┴──────────┴─────────────────┤
+│ 名称       隧道 IP      状态        下行      上行    操作   │
+│ phone      10.66.66.2   在线 3秒前  1.1 GiB   350 MiB  ⋯    │
+│ laptop     10.66.66.3   离线 2天前  80 MiB    20 MiB   ⋯    │
+└─────────────────────────────────────────────────────────────┘
+```
+
+安全上是这么设计的：面板进程用独立低权限用户运行，提权只能调一个固定脚本，
+密码常量时间比较、失败锁定、CSRF 防护、systemd 沙箱。细节和「怎么从公网安全访问」
+见 [docs/05-web-panel.md](docs/05-web-panel.md)。
+
+常用：
+
+```bash
+sudo hvctl web status           # 看状态和 URL
+sudo hvctl web reset-password   # 改密码
+sudo hvctl web disable          # 关掉（配置保留）
+```
+
+---
+
 ## 常用命令
 
 所有命令都在 `hvctl` 下，`sudo hvctl help` 查看完整列表。
@@ -227,6 +271,7 @@ phone            10.66.66.2     12s ago       4.21 MiB    18.90 MiB   198.51.100
 | --- | --- |
 | `sudo hvctl status` | 接口状态、服务内存占用、总流量、客户端列表 |
 | `sudo hvctl doctor` | 一键体检，失败项直接给修复命令 |
+| `sudo hvctl web status` | Web 面板状态、URL、用户名 |
 | `sudo hvctl start` / `stop` / `restart` | 启停隧道 |
 | `sudo hvctl set-endpoint <IP或域名>` | 改客户端连接地址（IP 变了、换域名时用） |
 | `sudo hvctl set-port <端口>` | 改监听端口 |
@@ -401,18 +446,29 @@ sudo hvctl uninstall --purge
 homevpn/
 ├── install.sh                     # 一键安装脚本（幂等）
 ├── scripts/
-│   ├── hvctl.sh                   # 管理 CLI：add-client / list / doctor / ...
+│   ├── hvctl.sh                   # 管理 CLI：add-client / list / doctor / web / ...
 │   ├── lib.sh                     # 共享函数（地址分配、配置渲染、检测）
-│   └── doctor.sh                  # 体检脚本
-├── systemd/homevpn@.service       # systemd 单元（含内存/CPU 限制）
+│   ├── doctor.sh                  # 体检脚本
+│   └── web-helper.sh              # Web 面板的唯一提权入口（sudo 只开放它）
+├── web/
+│   ├── homevpn-web.py             # Web 面板服务（纯标准库，无第三方依赖）
+│   └── index.html                 # 单页管理界面（无 CDN、无外部资源）
+├── systemd/
+│   ├── homevpn@.service           # WireGuard 单元（含内存/CPU 限制）
+│   └── homevpn-web.service        # 面板单元（低权限用户 + 沙箱）
 ├── config/homevpn.env.example     # 配置模板 → /etc/homevpn/homevpn.env
 ├── docs/
 │   ├── 01-port-forwarding.md      # 各品牌路由器端口转发 / 双 NAT
 │   ├── 02-tailscale-fallback.md   # 没有公网 IP 时的备选方案
 │   ├── 03-china-network.md        # 中国大陆网络环境的现实与对策
-│   └── 04-troubleshooting.md      # 更详细的排障
-├── tests/smoke-test.sh            # 无 root、无网络的逻辑测试（CI 会跑）
-└── .github/workflows/ci.yml       # CI：bash -n + shellcheck + 冒烟测试
+│   ├── 04-troubleshooting.md      # 更详细的排障
+│   └── 05-web-panel.md            # Web 面板：功能、安全设计、公网访问
+├── tests/
+│   ├── smoke-test.sh              # 无 root、无网络的逻辑测试
+│   ├── integration-test.sh        # mount namespace 里跑真实安装
+│   ├── integration-web.sh         # Web 面板 + 真实 helper 的集成测试
+│   └── test_web.py                # Web API 测试（认证/CSRF/越权）
+└── .github/workflows/ci.yml       # CI：bash -n + shellcheck + 全部测试
 ```
 
 ---
