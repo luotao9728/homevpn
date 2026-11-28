@@ -62,6 +62,10 @@ op_status() {
     # Capture first, then iterate: feeding a process substitution straight into
     # a while-loop makes a non-zero exit from wg(8) abort the whole function
     # under `set -e`/`pipefail`, producing an empty status report.
+    #
+    # `wg show dump` prints the INTERFACE as its first line (private key,
+    # public key, listen port, fwmark) and one line per peer after that, so the
+    # header must be skipped or every count is off by one.
     dump="$(wg show "$HV_IFACE" dump 2>/dev/null || true)"
     if [ -n "$dump" ]; then
       while IFS=$'\t' read -r _pk _ep _psk _aips hs rx tx _rest; do
@@ -72,7 +76,7 @@ op_status() {
         total_rx=$((total_rx + rx))
         total_tx=$((total_tx + tx))
         if [ "${hs:-0}" -gt 0 ] 2>/dev/null; then live=$((live + 1)); fi
-      done <<< "$dump"
+      done < <(printf '%s\n' "$dump" | tail -n +2)
     fi
   fi
 
@@ -124,7 +128,8 @@ op_list() {
         [ -n "${pk:-}" ] || continue
         HS["$pk"]="${hs:-0}"; RX["$pk"]="${rx:-0}"; TX["$pk"]="${tx:-0}"
         EP["$pk"]="${ep:-}"
-      done <<< "$dump"
+        # The interface header line is skipped by the tail below.
+      done < <(printf '%s\n' "$dump" | tail -n +2)
     fi
   fi
 

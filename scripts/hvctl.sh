@@ -243,13 +243,16 @@ cmd_list() {
 
   declare -A LIVE=() EP=()
   if wg_is_up; then
-    local pub ep _psk _aips hs rx tx _rest
-    while IFS=$'\t' read -r pub ep _psk _aips hs rx tx _rest; do
-      [ -n "${pub:-}" ] || continue
-      [ "$pub" = "private" ] && continue
-      LIVE["$pub"]="${hs}"$'\t'"${rx}"$'\t'"${tx}"
-      EP["$pub"]="$ep"
-    done < <(wg show "$HV_IFACE" dump)
+    local pub ep _psk _aips hs rx tx _rest dump
+    dump="$(wg show "$HV_IFACE" dump 2>/dev/null || true)"
+    if [ -n "$dump" ]; then
+      # The first line of `wg show dump` is the interface, not a peer.
+      while IFS=$'\t' read -r pub ep _psk _aips hs rx tx _rest; do
+        [ -n "${pub:-}" ] || continue
+        LIVE["$pub"]="${hs}"$'\t'"${rx}"$'\t'"${tx}"
+        EP["$pub"]="$ep"
+      done < <(printf '%s\n' "$dump" | tail -n +2)
+    fi
   fi
 
   printf '%-16s %-14s %-13s %-11s %-11s %s\n' NAME "TUNNEL IP" HANDSHAKE RX TX ENDPOINT

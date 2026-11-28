@@ -31,7 +31,15 @@ case "${1:-}" in
     [ "${2:-}" = "wg0" ] || exit 0
     case "${3:-}" in
       public-key) echo "SERVERPUB0000000000000000000000000000000000=" ;;
-      dump)       printf 'PRIV=	SERVERPUB0000000000000000000000000000000000=	6066	off\n' ;;
+      dump)
+        # Mimic the real format: line 1 is the INTERFACE (private key, public
+        # key, listen port, fwmark - no peer fields), followed by one line per
+        # peer. Peer lines come from $FAKE_PEERS_FILE so counts are assertable.
+        printf 'PRIV=\tSERVERPUB0000000000000000000000000000000000=\t6066\toff\n'
+        if [ -n "${FAKE_PEERS_FILE:-}" ] && [ -r "$FAKE_PEERS_FILE" ]; then
+          cat "$FAKE_PEERS_FILE"
+        fi
+        ;;
       *) : ;;
     esac ;;
   *) : ;;
@@ -115,6 +123,16 @@ printf '%s' "$out" | grep -q '^up=yes'            && ok "status reports up=yes" 
 printf '%s' "$out" | grep -q '^listen_port=6066'  && ok "status reports the port"    || bad "status reports the port" "$(printf '%s' "$out" | head -3)"
 printf '%s' "$out" | grep -q '^server_pub=.\{44\}' && ok "status reports a server key" || bad "status reports a server key" "$(printf '%s' "$out" | head -3)"
 
+# Regression: `wg show dump` starts with the INTERFACE line. With no peers
+# configured, that header must not be counted as a peer - this is what made the
+# panel report "4 clients" while only 3 users existed.
+eq "peers is 0 when no peer exists (header skipped)" "0" \
+   "$(printf '%s' "$out" | sed -n 's/^peers=//p')"
+eq "active is 0 when no peer is live" "0" \
+   "$(printf '%s' "$out" | sed -n 's/^active=//p')"
+eq "rx/tx stay 0 (header carries no counters)" "0 0" \
+   "$(printf '%s' "$out" | sed -n 's/^rx=//p; s/^tx=//p' | tr '\n' ' ' | sed 's/ *$//')"
+
 out="$("$H" add phone 2>&1)"
 printf '%s' "$out" | head -1 | grep -q '^OK	10\.66\.66\.2$' && ok "add returns OK <ip>" || bad "add returns OK <ip>" "$(printf '%s' "$out" | head -1)"
 printf '%s' "$out" | grep -q '^---CONF---$'                 && ok "add emits the config marker" || bad "add emits the config marker"
@@ -127,6 +145,27 @@ eq "list has exactly one client" "1" "$(printf '%s' "$out" | awk -F'\t' 'NF==8' 
 
 out="$("$H" conf phone 2>&1)"
 printf '%s' "$out" | grep -q '^\[Interface\]' && ok "conf returns the file" || bad "conf returns the file"
+
+printf '\n\033[1;36m2b. Peer counting with live peers\033[0m\n'
+# The exact shape of the original bug: one configured peer must count as 1,
+# not 2 (interface header) - and two peers must count as 2, not 3.
+cat > "$STUB/peers-one.tsv" <<'EOF'
+PEER1PUB00000000000000000000000000000000000=	203.0.113.9:51820	PSK1=	10.66.66.2/32	1700000000	1024	2048	25
+EOF
+cat > "$STUB/peers-two.tsv" <<'EOF'
+PEER1PUB00000000000000000000000000000000000=	203.0.113.9:51820	PSK1=	10.66.66.2/32	1700000000	1024	2048	25
+PEER2PUB00000000000000000000000000000000000=	203.0.113.10:51820	PSK2=	10.66.66.3/32	0	0	0	off
+EOF
+
+out="$(FAKE_PEERS_FILE="$STUB/peers-one.tsv" "$H" status 2>&1)"
+eq "one peer counts as exactly 1" "1" "$(printf '%s' "$out" | sed -n 's/^peers=//p')"
+eq "one live peer counts as active=1" "1" "$(printf '%s' "$out" | sed -n 's/^active=//p')"
+eq "counters sum only the peer line" "1024 2048" \
+   "$(printf '%s' "$out" | sed -n 's/^rx=//p; s/^tx=//p' | tr '\n' ' ' | sed 's/ *$//')"
+
+out="$(FAKE_PEERS_FILE="$STUB/peers-two.tsv" "$H" status 2>&1)"
+eq "two peers count as exactly 2" "2" "$(printf '%s' "$out" | sed -n 's/^peers=//p')"
+eq "only the live peer is active" "1" "$(printf '%s' "$out" | sed -n 's/^active=//p')"
 
 printf '\n\033[1;36m3. Helper rejects hostile input\033[0m\n'
 for bad_name in '../etc/passwd' 'a/b' '-x' 'has space' 'semi;colon' '$(id)' ''; do
