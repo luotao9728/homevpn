@@ -25,7 +25,6 @@
 - [第 1 步：在树莓派上安装](#第-1-步在树莓派上安装)
 - [第 2 步：路由器端口转发](#第-2-步路由器端口转发)
 - [第 3 步：创建客户端并连接](#第-3-步创建客户端并连接)
-- [TLS 隧道：降低被识别风险](#tls-隧道降低被识别风险)
 - [Web 管理面板（可选）](#web-管理面板可选)
 - [常用命令](#常用命令)
 - [它会不会影响树莓派上的其他服务](#它会不会影响树莓派上的其他服务)
@@ -207,49 +206,6 @@ phone            10.66.66.2     12s ago       4.21 MiB    18.90 MiB   198.51.100
 
 ---
 
-## TLS 隧道：降低被识别风险
-
-裸 WireGuard 的特征很明显：**固定的 148 字节 UDP 握手 + 长期向同一境外 IP 发 UDP**。
-DPI 不需要解密就能识别，识别后可能限速、丢包或封端口。
-
-一条命令把它藏进 HTTPS：
-
-```bash
-sudo hvctl tls enable
-```
-
-```
-客户端                                    树莓派 5
-┌──────────────┐                    ┌───────────────────────────┐
-│ WireGuard    │                    │  wstunnel  TCP 443        │
-│ Endpoint     │                    │  (TLS + WebSocket)        │
-│ 127.0.0.1:   │                    │         │                 │
-│   1270       │  ── TLS/HTTPS ──►  │         ▼                 │
-│      ▲       │      TCP 443       │  WireGuard                │
-│ wstunnel     │                    │  127.0.0.1:51820          │
-│ client       │                    │  （只监听回环）             │
-└──────────────┘                    └───────────────────────────┘
-```
-
-它做三件事：
-
-1. **TLS 包裹** —— 网络上只看到一条普通 HTTPS 长连接，没有 UDP 特征；
-2. **MTU 降到 1280** —— TLS + WebSocket + TCP 头会再吃掉 100+ 字节，1420 必然分片，跨境分片等于灾难；
-3. **验证并启用 BBR** —— 这条连接是 TCP，BBR 在丢包链路上通常能提升数倍吞吐（裸 UDP 模式下 BBR 对隧道无效）。
-
-```bash
-sudo hvctl tls status      # 看状态
-sudo hvctl tls disable     # 恢复裸 WireGuard
-```
-
-**代价要说清楚**：客户端除了 WireGuard 还要跑一个 wstunnel 进程。
-电脑没问题，**手机很不方便**（iOS 基本不可行，Android 要 Termux）。
-所以现实建议是——手机继续用裸 WireGuard，固定设备用 TLS，两套配置并存。
-
-细节、MTU 计算过程和排障见 [docs/06-tls-tunnel.md](docs/06-tls-tunnel.md)。
-
----
-
 ## Web 管理面板（可选）
 
 不想敲命令的话，可以开一个浏览器管理界面（**默认端口 6067**）：
@@ -316,7 +272,6 @@ sudo hvctl web disable          # 关掉（配置保留）
 | `sudo hvctl status` | 接口状态、服务内存占用、总流量、客户端列表 |
 | `sudo hvctl doctor` | 一键体检，失败项直接给修复命令 |
 | `sudo hvctl web status` | Web 面板状态、URL、用户名 |
-| `sudo hvctl tls enable` / `disable` / `status` | TLS 包裹开关（降低被识别风险） |
 | `sudo hvctl start` / `stop` / `restart` | 启停隧道 |
 | `sudo hvctl set-endpoint <IP或域名>` | 改客户端连接地址（IP 变了、换域名时用） |
 | `sudo hvctl set-port <端口>` | 改监听端口 |
@@ -494,9 +449,7 @@ homevpn/
 │   ├── hvctl.sh                   # 管理 CLI：add-client / list / doctor / web / ...
 │   ├── lib.sh                     # 共享函数（地址分配、配置渲染、检测）
 │   ├── doctor.sh                  # 体检脚本
-│   ├── web-helper.sh              # Web 面板的唯一提权入口（sudo 只开放它）
-│   ├── tls-tunnel.sh              # TLS 包裹（wstunnel）服务端管理
-│   └── install-wstunnel.sh        # 下载/校验/安装 wstunnel 二进制
+│   └── web-helper.sh              # Web 面板的唯一提权入口（sudo 只开放它）
 ├── web/
 │   ├── homevpn-web.py             # Web 面板服务（纯标准库，无第三方依赖）
 │   └── index.html                 # 单页管理界面（无 CDN、无外部资源）
@@ -509,11 +462,9 @@ homevpn/
 │   ├── 02-tailscale-fallback.md   # 没有公网 IP 时的备选方案
 │   ├── 03-china-network.md        # 中国大陆网络环境的现实与对策
 │   ├── 04-troubleshooting.md      # 更详细的排障
-│   ├── 05-web-panel.md            # Web 面板：功能、安全设计、公网访问
-│   └── 06-tls-tunnel.md           # TLS 包裹：原理、MTU 计算、BBR、取舍
+│   └── 05-web-panel.md            # Web 面板：功能、安全设计、公网访问
 ├── tests/
 │   ├── smoke-test.sh              # 无 root、无网络的逻辑测试
-│   ├── tls-test.sh                # TLS 模式的配置渲染与安全检查
 │   ├── integration-test.sh        # mount namespace 里跑真实安装
 │   ├── integration-web.sh         # Web 面板 + 真实 helper 的集成测试
 │   └── test_web.py                # Web API 测试（认证/CSRF/越权）

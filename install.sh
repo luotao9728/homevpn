@@ -208,8 +208,6 @@ install -m 0755 "${REPO_DIR}/scripts/lib.sh"         "${INSTALL_DIR}/scripts/lib
 install -m 0755 "${REPO_DIR}/scripts/hvctl.sh"       "${INSTALL_DIR}/scripts/hvctl.sh"
 install -m 0755 "${REPO_DIR}/scripts/doctor.sh"      "${INSTALL_DIR}/scripts/doctor.sh"
 install -m 0755 "${REPO_DIR}/scripts/web-helper.sh"  "${INSTALL_DIR}/scripts/web-helper.sh"
-install -m 0755 "${REPO_DIR}/scripts/tls-tunnel.sh"  "${INSTALL_DIR}/scripts/tls-tunnel.sh"
-install -m 0755 "${REPO_DIR}/scripts/install-wstunnel.sh" "${INSTALL_DIR}/scripts/install-wstunnel.sh"
 install -m 0755 "${REPO_DIR}/web/homevpn-web.py"     "${INSTALL_DIR}/web/homevpn-web.py"
 install -m 0644 "${REPO_DIR}/web/index.html"         "${INSTALL_DIR}/web/index.html"
 install -m 0644 "${REPO_DIR}/config/homevpn.env.example" "${INSTALL_DIR}/config/homevpn.env.example"

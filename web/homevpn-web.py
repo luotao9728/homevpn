@@ -183,16 +183,6 @@ def helper_status() -> dict:
 
     out.setdefault("mem_state", "ok")
     out["up"] = out.get("up") == "yes"
-    # TLS mode: the public listener is wstunnel on TCP, WireGuard is on loopback.
-    out["tls"] = out.get("tls") == "yes"
-    try:
-        out["tls_port"] = int(out.get("tls_port", 0) or 0)
-    except ValueError:
-        out["tls_port"] = 0
-    try:
-        out["tls_inner"] = int(out.get("tls_inner", 0) or 0)
-    except ValueError:
-        out["tls_inner"] = 0
     return out
 
 
