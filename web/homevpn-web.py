@@ -158,11 +158,30 @@ def helper_status() -> dict:
             continue
         key, _, val = line.partition("=")
         out[key] = val
-    for field in ("peers", "active", "rx", "tx", "mem", "listen_port", "mtu"):
+    for field in ("peers", "active", "rx", "tx", "listen_port", "mtu"):
         try:
             out[field] = int(out.get(field, 0) or 0)
         except ValueError:
             out[field] = 0
+
+    # Memory is reported in two parts, and "unknown" must stay distinguishable
+    # from "zero bytes":
+    #   mem        - userspace cgroup RSS. Empty when the unit is Type=oneshot
+    #                and has no resident process (the normal case here), because
+    #                the tunnel lives in the kernel.
+    #   kernel_mem - the wireguard module's own size, when it is loadable.
+    #                Empty when the module is built into the kernel.
+    for field in ("mem", "kernel_mem"):
+        raw_val = (out.get(field) or "").strip()
+        if raw_val == "":
+            out[field] = None
+            continue
+        try:
+            out[field] = int(raw_val)
+        except ValueError:
+            out[field] = None
+
+    out.setdefault("mem_state", "ok")
     out["up"] = out.get("up") == "yes"
     return out
 

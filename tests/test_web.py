@@ -71,7 +71,23 @@ if op == "status":
     print("active=0")
     print("rx=4096")
     print("tx=8192")
-    print("mem=5242880")
+    # FAKE_MEM_MODE lets a test exercise the three memory states:
+    #   "value"      - a real cgroup RSS           (default)
+    #   "no-process" - oneshot unit, "[not set]"   (the normal production case)
+    #   "blank"      - accounting unavailable
+    mode = os.environ.get("FAKE_MEM_MODE", "value")
+    if mode == "value":
+        print("mem=5242880")
+        print("mem_state=ok")
+        print("kernel_mem=131072")
+    elif mode == "no-process":
+        print("mem=")
+        print("mem_state=no-process")
+        print("kernel_mem=")
+    else:
+        print("mem=")
+        print("mem_state=unavailable")
+        print("kernel_mem=")
     print("mtu=1420")
     print("allowed_ips=0.0.0.0/0")
     print("client_dns=1.1.1.1")
@@ -204,6 +220,10 @@ class PanelTest(unittest.TestCase):
             cls.proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             cls.proc.kill()
+            cls.proc.wait(timeout=5)
+        for pipe in (cls.proc.stdout, cls.proc.stderr):
+            if pipe is not None:
+                pipe.close()
         shutil.rmtree(cls.tmp, ignore_errors=True)
 
     # -- helpers ----------------------------------------------------------
@@ -266,6 +286,13 @@ class PanelTest(unittest.TestCase):
         self.assertEqual(st["server_pub"], SERVER_PUB)
         self.assertEqual(st["listen_port"], 6066)
         self.assertIsInstance(st["peers"], int)
+
+    def test_06b_memory_is_an_int_when_present(self):
+        _, _, body = self.request("/api/status")
+        st = json.loads(body)["status"]
+        self.assertEqual(st["mem"], 5242880)
+        self.assertEqual(st["kernel_mem"], 131072)
+        self.assertEqual(st["mem_state"], "ok")
 
     def test_07_create_client(self):
         status, _, body = self.request("/api/clients", "POST", body={"name": "phone"})
@@ -369,6 +396,92 @@ class PanelTest(unittest.TestCase):
     def test_22_method_not_allowed(self):
         status, _, _ = self.request("/api/status", "POST", body={})
         self.assertEqual(status, 405)
+
+
+class MemoryStateTests(unittest.TestCase):
+    """The three memory states must stay distinguishable over the wire.
+
+    homevpn@.service is Type=oneshot, so MemoryCurrent is "[not set]" in
+    normal production: the tunnel lives in the kernel and there is no
+    userspace process to account. That must come through as None, never as 0,
+    otherwise the UI cannot tell "no process" from "zero bytes".
+    """
+
+    def _status_for(self, mode):
+        tmp = Path(tempfile.mkdtemp(prefix="homevpn-mem-"))
+        try:
+            (tmp / "scripts").mkdir()
+            helper = tmp / "scripts" / "web-helper.sh"
+            helper.write_text(FAKE_HELPER, encoding="utf-8")
+            helper.chmod(0o755)
+            (tmp / "state.json").write_text(json.dumps({"clients": {}}), encoding="utf-8")
+            env_file = tmp / "web.env"
+            env_file.write_text("WEB_USER=admin\nWEB_PASSWORD=pw\n", encoding="utf-8")
+
+            env = dict(os.environ)
+            env.update({
+                "INSTALL_DIR": str(tmp),
+                "WEB_ENV_FILE": str(env_file),
+                "FAKE_STATE": str(tmp / "state.json"),
+                "FAKE_MEM_MODE": mode,
+                "HOMEVPN_NO_SUDO": "1",
+                "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+            })
+
+            port = free_port()
+            proc = subprocess.Popen(
+                [sys.executable, str(WEB_PY), "--host", "127.0.0.1", "--port", str(port)],
+                env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+            try:
+                deadline = time.time() + 10
+                while time.time() < deadline:
+                    try:
+                        with socket.create_connection(("127.0.0.1", port), timeout=0.4):
+                            break
+                    except OSError:
+                        if proc.poll() is not None:
+                            raise RuntimeError(proc.communicate()[1])
+                        time.sleep(0.1)
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/status",
+                    headers={
+                        "Authorization": "Basic " + base64.b64encode(b"admin:pw").decode(),
+                        "X-HomeVPN": "1",
+                    },
+                )
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    return json.loads(resp.read())["status"]
+            finally:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=5)
+                # Close the pipes so Python does not warn about them at exit.
+                for pipe in (proc.stdout, proc.stderr):
+                    if pipe is not None:
+                        pipe.close()
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_no_process_reports_null_not_zero(self):
+        st = self._status_for("no-process")
+        self.assertIsNone(st["mem"], "a oneshot unit must not report 0 bytes")
+        self.assertEqual(st["mem_state"], "no-process")
+        self.assertIsNone(st["kernel_mem"])
+
+    def test_unavailable_accounting_reports_null(self):
+        st = self._status_for("blank")
+        self.assertIsNone(st["mem"])
+        self.assertEqual(st["mem_state"], "unavailable")
+
+    def test_real_value_still_parses(self):
+        st = self._status_for("value")
+        self.assertEqual(st["mem"], 5242880)
+        self.assertEqual(st["kernel_mem"], 131072)
+        self.assertEqual(st["mem_state"], "ok")
 
 
 class UnitChecks(unittest.TestCase):

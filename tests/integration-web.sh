@@ -50,7 +50,16 @@ cat > "$STUB/bin/systemctl" <<'EOF'
 #!/usr/bin/env bash
 case "${1:-}" in
   is-active|is-enabled) exit 0 ;;
-  show) echo 5242880 ;;
+  show)
+    # Mimic `systemctl show -p MemoryCurrent --value` for a Type=oneshot unit
+    # that has already exited: the real tool prints the literal "[not set]".
+    # Set FAKE_MEM=value to simulate a unit with a live process instead.
+    if [ "${FAKE_MEM:-notset}" = "value" ]; then
+      echo 5242880
+    else
+      echo "[not set]"
+    fi
+    ;;
   *) exit 0 ;;
 esac
 EOF
@@ -132,6 +141,18 @@ eq "active is 0 when no peer is live" "0" \
    "$(printf '%s' "$out" | sed -n 's/^active=//p')"
 eq "rx/tx stay 0 (header carries no counters)" "0 0" \
    "$(printf '%s' "$out" | sed -n 's/^rx=//p; s/^tx=//p' | tr '\n' ' ' | sed 's/ *$//')"
+
+# Memory: a oneshot unit has no resident process, so MemoryCurrent is
+# "[not set]". That must be reported as an empty value plus mem_state, never
+# as a fake zero, or the UI cannot explain why there is nothing to show.
+eq "mem is empty (not 0) for a oneshot unit" "" "$(printf '%s' "$out" | sed -n 's/^mem=//p')"
+eq "mem_state says no-process" "no-process" "$(printf '%s' "$out" | sed -n 's/^mem_state=//p')"
+
+out_mem="$(FAKE_MEM=value "$H" status 2>&1)"
+eq "mem is reported when the unit has a process" "5242880" \
+   "$(printf '%s' "$out_mem" | sed -n 's/^mem=//p')"
+eq "mem_state is ok when accounting works" "ok" \
+   "$(printf '%s' "$out_mem" | sed -n 's/^mem_state=//p')"
 
 out="$("$H" add phone 2>&1)"
 printf '%s' "$out" | head -1 | grep -q '^OK	10\.66\.66\.2$' && ok "add returns OK <ip>" || bad "add returns OK <ip>" "$(printf '%s' "$out" | head -1)"

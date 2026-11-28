@@ -330,9 +330,15 @@ cmd_status() {
   local svc mem
   svc="$(systemctl is-active "homevpn@${HV_IFACE}" 2>/dev/null || echo unknown)"
   mem="$(systemctl show -p MemoryCurrent --value "homevpn@${HV_IFACE}" 2>/dev/null || true)"
-  case "$mem" in ''|*[!0-9]*) mem=0 ;; esac
+  # The unit is oneshot, so "[not set]" is the normal case: there is no
+  # resident userspace process to account memory to.
+  case "$mem" in ''|'[not set]'|*[!0-9]*) mem="" ;; esac
   printf 'Service    : %s' "$svc"
-  [ "$mem" -gt 0 ] && printf ' (%d MiB)' $((mem / 1024 / 1024))
+  if [ -n "$mem" ]; then
+    printf ' (%s)' "$(human_bytes "$mem")"
+  else
+    printf ' (内核态，无用户态进程)'
+  fi
   printf '\n\n'
 
   wg show "$HV_IFACE" dump | awk -F'\t' '

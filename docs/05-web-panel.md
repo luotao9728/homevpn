@@ -103,10 +103,35 @@ homevpn ALL=(root) NOPASSWD: /opt/homevpn/scripts/web-helper.sh
 - 响应头带 `X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer`、`Cache-Control: no-store`；
 - systemd 沙箱：`ProtectSystem=full`、`ProtectHome`、`ProtectKernelTunables`、
   `RestrictAddressFamilies`、`SystemCallFilter=@system-service`、`UMask=0027`；
-- 内存限制 `MemoryMax=128M`，实际占用约 25 MiB；
+- 内存限制 `MemoryMax=128M`，实际占用约 25 MiB（这一项是**面板自己**的占用，和隧道无关）；
 - 配置文件权限 `0640`（只有 root 和面板用户可读）。
 
-### 5. 还没做的（自己按需加）
+### 5. 关于「服务占用内存」
+
+面板里那一行**显示 `—` 或「无用户态进程」是正常的**，不是故障。
+
+`homevpn@wg0.service` 是 `Type=oneshot`：它执行 `wg-quick up wg0` 把接口配好，
+然后**进程立即退出**。隧道真正的状态（密钥、peer 表、队列、加解密）都在**内核**里。
+`systemctl show -p MemoryCurrent` 统计的是 cgroup 里活着的进程，没有进程时返回
+`[not set]`。
+
+面板把这种情况明确区分为三种状态，不会把它们混成同一个 `0`：
+
+| 显示 | 含义 |
+| --- | --- |
+| 无用户态进程（内核态） | 正常的 oneshot 情况，隧道在内核中运行 |
+| 不可用 | 本机未启用 cgroup 内存统计 |
+| `12.00 MiB` 之类的数值 | 单元确实有常驻进程（异常情况，值得关注） |
+
+所以「看不到数字」恰恰说明**没有常驻内存开销**，这正是这个方案占用极小、
+不影响 Pi 上其他服务的原因。想验证实际开销，看整机：
+
+```bash
+free -h                    # 前后对比 available
+sudo slabtop -o | head     # 内核 slab，隧道只占几 KB
+```
+
+### 6. 还没做的（自己按需加）
 
 - **没有开 HTTPS**。默认是 HTTP，密码在局域网内明文传输。
   如果要从公网访问，**必须**先配 TLS，见下一节。

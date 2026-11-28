@@ -261,7 +261,28 @@ function renderStatus(st) {
       <div class="v ${cls === "on" ? "" : ""}" style="${cls === "on" ? "color:var(--green)" : cls === "off" ? "color:var(--red)" : ""}">${esc(v)}</div>
     </div>`).join("");
 
-  const mem = st.mem ? fmtBytes(st.mem) : "—";
+  // Memory has three distinct states and they must not look alike:
+  //   mem === null, mem_state "no-process"  -> the unit is oneshot and exited;
+  //                                            the tunnel lives in the kernel
+  //   mem === null otherwise                -> accounting not available
+  //   mem === 0                             -> a real zero-byte cgroup
+  let memText, memHint;
+  if (st.mem === null || st.mem === undefined) {
+    if (st.mem_state === "no-process") {
+      memText = "无用户态进程（内核态）";
+      memHint = "WireGuard 的密钥、peer 表与加解密都在内核中，本服务执行完 wg-quick 后退出，因此没有可统计的常驻内存。";
+    } else {
+      memText = "不可用";
+      memHint = "本机未启用 cgroup 内存统计。";
+    }
+  } else {
+    memText = fmtBytes(st.mem);
+    memHint = "systemd cgroup 内存上限 64 MiB。";
+  }
+  if (st.kernel_mem) {
+    memHint += ` 内核模块自身约 ${fmtBytes(st.kernel_mem)}。`;
+  }
+
   const rows = [
     ["公网地址", st.endpoint || "（未设置，创建客户端时自动探测）", st.endpoint ? st.endpoint : ""],
     ["公网 IPv4", st.public_ip || "未检测到", ""],
@@ -269,7 +290,7 @@ function renderStatus(st) {
     ["隧道网段", st.tunnel_net, ""],
     ["服务器内网地址", st.tunnel_addr || "—", ""],
     ["服务器公钥", st.server_pub || "—", "mono"],
-    ["服务占用内存", mem, ""],
+    ["服务占用内存", memText, "", memHint],
     ["MTU", st.mtu, ""],
     ["客户端 AllowedIPs", st.allowed_ips, "mono"],
     ["下发 DNS", st.client_dns || "（不下发）", ""],
@@ -277,9 +298,11 @@ function renderStatus(st) {
   ];
   $("serverBody").innerHTML = `
     <table>
-      ${rows.map(([k, v, cls]) => `
+      ${rows.map(([k, v, cls, hint]) => `
         <tr><td class="muted" style="width:38%">${esc(k)}</td>
-            <td class="${cls === "mono" ? "mono" : ""}" style="word-break:break-all">${esc(v)}</td></tr>`).join("")}
+            <td class="${cls === "mono" ? "mono" : ""}" style="word-break:break-all">${esc(v)}${
+              hint ? `<div class="muted" style="font-size:11px;margin-top:3px">${esc(hint)}</div>` : ""
+            }</td></tr>`).join("")}
     </table>`;
 }
 

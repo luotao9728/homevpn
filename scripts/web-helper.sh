@@ -82,8 +82,33 @@ op_status() {
 
   svc="$(systemctl is-active "homevpn@${HV_IFACE}" 2>/dev/null || echo unknown)"
   svc="${svc:-unknown}"
+
+  # Memory accounting is deliberately reported in two parts.
+  #
+  # homevpn@.service is Type=oneshot: it runs `wg-quick up`, then exits. There
+  # is no resident userspace process, so MemoryCurrent is "[not set]" - the
+  # tunnel's real state (keys, peer table, queues, crypto) lives in the kernel.
+  # Reporting a bare "0" or "n/a" hides that distinction, so send both numbers:
+  #   mem        = userspace cgroup RSS, or "" when the unit has no processes
+  #   kernel_mem = RSS of the kernel's wireguard module references, best effort
   mem="$(systemctl show -p MemoryCurrent --value "homevpn@${HV_IFACE}" 2>/dev/null || true)"
-  case "$mem" in ''|*[!0-9]*) mem=0 ;; esac
+  mem_state="ok"
+  case "$mem" in
+    ''|'[not set]') mem=""; mem_state="no-process" ;;
+    *[!0-9]*)       mem=""; mem_state="unavailable" ;;
+  esac
+
+  # Kernel-side footprint: the wireguard module's own code+data size.
+  # On Raspberry Pi OS 6.6+ it is built into the kernel (no /sys/module entry
+  # until the first interface comes up, and no separate size), so report the
+  # core size when it is a loadable module and leave it empty when built in.
+  # We deliberately do NOT substitute whole-system Slab numbers here: they
+  # have nothing to do with this tunnel and would be actively misleading.
+  kernel_mem=""
+  if [ -r /sys/module/wireguard/coresize ]; then
+    kernel_mem="$(cat /sys/module/wireguard/coresize 2>/dev/null || true)"
+    case "$kernel_mem" in ''|*[!0-9]*) kernel_mem="" ;; esac
+  fi
 
   pubip="$(detect_public_ipv4 2>/dev/null || true)"
 
@@ -105,6 +130,8 @@ op_status() {
   printf 'rx=%s\n'         "$total_rx"
   printf 'tx=%s\n'         "$total_tx"
   printf 'mem=%s\n'        "$mem"
+  printf 'mem_state=%s\n'  "$mem_state"
+  printf 'kernel_mem=%s\n' "$kernel_mem"
   printf 'mtu=%s\n'        "$HV_MTU"
   printf 'allowed_ips=%s\n' "$HV_ALLOWED_IPS"
   printf 'client_dns=%s\n' "${HV_CLIENT_DNS:-}"
