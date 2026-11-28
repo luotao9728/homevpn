@@ -162,7 +162,7 @@ if [ -n "$public_ip" ] && ! is_private_ipv4 "$public_ip"; then
     # check is "is the port open on the router", which we cannot see from
     # inside. Report the exact command for the user instead.
     check_warn "UDP reachability cannot be tested from inside your LAN" \
-      "run on the Pi: sudo hvctl watch   (shows handshakes as clients connect)"
+      "connect a phone on mobile data, then run: sudo hvctl list"
     printf '         Or from a phone on mobile data:\n'
     printf '           nc -uzv %s %s\n' "$public_ip" "$listen_port"
   fi
