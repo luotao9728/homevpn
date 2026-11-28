@@ -47,6 +47,9 @@ jobs:
       - name: Smoke test (no root, stubbed system tools)
         run: bash tests/smoke-test.sh
 
+      - name: TLS mode tests
+        run: bash tests/tls-test.sh
+
       - name: WireGuard integration test (mount namespace)
         run: sudo bash tests/integration-test.sh
 

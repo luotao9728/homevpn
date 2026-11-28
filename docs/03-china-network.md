@@ -48,9 +48,27 @@ sudo hvctl remove-client phone && sudo hvctl add-client phone
 
 改端口后记得路由器、Pi、客户端**三处一致**。
 
-### 对策 2：给 UDP 加一层伪装（udp2raw / phantun）
+### 对策 2：用 TLS 包裹（推荐，一条命令）
 
-把 WireGuard 的 UDP 包伪装成 TCP 或 ICMP，绕过 UDP 限速/QoS。
+把 WireGuard 整个封进 **TLS + WebSocket**，网络上看起来就是一条普通 HTTPS 连接：
+
+```bash
+sudo hvctl tls enable          # 默认监听 TCP 443
+sudo hvctl tls status
+```
+
+服务端会自动把 WireGuard 挪到回环、生成证书、启动 wstunnel、并把客户端 MTU 降到 1280。
+之后重新生成客户端配置即可（配置里会附带客户端要跑的 wstunnel 命令）。
+
+这是本仓库自带的方案，完整说明见 [06-tls-tunnel.md](06-tls-tunnel.md)。
+它同时解决了 **UDP 被 QoS** 和 **流量形状被识别** 两个问题，代价是客户端要多跑一个进程。
+
+> 手机上是这个方案的主要痛点（iOS 基本不可行）。如果主要用手机，
+> 用下面的 udp2raw 或在手机能用的客户端里找自带伪装支持的产品。
+
+### 对策 3：其他伪装工具（udp2raw / phantun）
+
+如果不想引入 wstunnel，也可以把 UDP 包伪装成 TCP 或 ICMP：
 
 **udp2raw**（伪装成 TCP，最成熟）：
 
@@ -77,7 +95,7 @@ sudo ./udp2raw -c -l0.0.0.0:6066 -r <美国IP>:4096 -k "yourpassword" --raw-mode
 **phantun**（伪装成 TCP，Rust 实现，性能更好）：
 <https://github.com/fatedier/phantun>
 
-### 对策 3：换成 Tailscale / Headscale
+### 对策 4：换成 Tailscale / Headscale
 
 如果 UDP 怎么都过不去，Tailscale 的 DERP 中继走的是 TCP 443，
 但它的控制面在中国大陆访问不稳定。详见 [02-tailscale-fallback.md](02-tailscale-fallback.md)。

@@ -208,6 +208,8 @@ install -m 0755 "${REPO_DIR}/scripts/lib.sh"         "${INSTALL_DIR}/scripts/lib
 install -m 0755 "${REPO_DIR}/scripts/hvctl.sh"       "${INSTALL_DIR}/scripts/hvctl.sh"
 install -m 0755 "${REPO_DIR}/scripts/doctor.sh"      "${INSTALL_DIR}/scripts/doctor.sh"
 install -m 0755 "${REPO_DIR}/scripts/web-helper.sh"  "${INSTALL_DIR}/scripts/web-helper.sh"
+install -m 0755 "${REPO_DIR}/scripts/tls-tunnel.sh"  "${INSTALL_DIR}/scripts/tls-tunnel.sh"
+install -m 0755 "${REPO_DIR}/scripts/install-wstunnel.sh" "${INSTALL_DIR}/scripts/install-wstunnel.sh"
 install -m 0755 "${REPO_DIR}/web/homevpn-web.py"     "${INSTALL_DIR}/web/homevpn-web.py"
 install -m 0644 "${REPO_DIR}/web/index.html"         "${INSTALL_DIR}/web/index.html"
 install -m 0644 "${REPO_DIR}/config/homevpn.env.example" "${INSTALL_DIR}/config/homevpn.env.example"
@@ -360,18 +362,51 @@ if wg_is_up; then
 fi
 
 # ---------------------------------------------------------------------------
-# Kernel forwarding
+# Kernel forwarding and congestion control
 # ---------------------------------------------------------------------------
 log "Enabling IP forwarding"
-cat > /etc/sysctl.d/99-homevpn.conf <<EOF
+
+# BBR makes a large difference on lossy China <-> US paths, but it is only
+# available if the kernel has the tcp_bbr module. Writing it unconditionally
+# makes `sysctl --system` fail, which used to be swallowed and left the system
+# on cubic without anyone noticing. Detect it, load it, and only then ask for it.
+BBR_AVAILABLE=0
+if modprobe tcp_bbr 2>/dev/null || [ -d /sys/module/tcp_bbr ]; then
+  if grep -qw bbr /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null; then
+    BBR_AVAILABLE=1
+  fi
+fi
+# Also accept a kernel with BBR built in (no module, but the algorithm is listed).
+if [ "$BBR_AVAILABLE" -eq 0 ] && \
+   grep -qw bbr /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null; then
+  BBR_AVAILABLE=1
+fi
+
+if [ "$BBR_AVAILABLE" -eq 1 ]; then
+  CC_LINE="net.ipv4.tcp_congestion_control = bbr"
+  log "BBR congestion control is available"
+else
+  CC_LINE=""
+  warn "BBR is not available in this kernel; leaving congestion control alone."
+  warn "Raspberry Pi OS 6.1+ ships it (CONFIG_TCP_CONG_BBR=m). Run"
+  warn "  sudo apt full-upgrade && sudo reboot"
+  warn "if you want BBR - it helps a lot on lossy transpacific links."
+fi
+
+{
+  cat <<'EOF'
 # HomeVPN: required to route tunnel traffic to the internet.
 net.ipv4.ip_forward = 1
 net.ipv6.conf.all.forwarding = 1
-# Sensible queueing/congestion control for a 1 Gbps residential line.
+# fq is the queue discipline BBR is designed to work with.
 net.core.default_qdisc = fq
-net.ipv4.tcp_congestion_control = bbr
+# Helps when a path has an MTU black hole (common on PPPoE / mobile networks).
 net.ipv4.tcp_mtu_probing = 1
+net.ipv4.tcp_slow_start_after_idle = 0
 EOF
+  [ -n "$CC_LINE" ] && printf '%s\n' "$CC_LINE"
+} > /etc/sysctl.d/99-homevpn.conf
+
 if sysctl --system >/dev/null 2>&1; then
   ok "sysctl applied (/etc/sysctl.d/99-homevpn.conf)"
 else
@@ -381,6 +416,20 @@ if [ "$(cat /proc/sys/net/ipv4/ip_forward 2>/dev/null)" = "1" ]; then
   ok "net.ipv4.ip_forward = 1"
 else
   die "IPv4 forwarding could not be enabled. Check 'sysctl net.ipv4.ip_forward'."
+fi
+
+# Report what actually took effect rather than what we asked for.
+ACTIVE_CC="$(cat /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null || echo unknown)"
+ACTIVE_QDISC="$(cat /proc/sys/net/core/default_qdisc 2>/dev/null || echo unknown)"
+if [ "$BBR_AVAILABLE" -eq 1 ]; then
+  if [ "$ACTIVE_CC" = "bbr" ]; then
+    ok "Congestion control: bbr (qdisc: ${ACTIVE_QDISC})"
+  else
+    warn "Asked for bbr but the kernel reports '${ACTIVE_CC}'."
+    warn "Check: sysctl net.ipv4.tcp_congestion_control"
+  fi
+else
+  dim "  Congestion control left at '${ACTIVE_CC}' (qdisc: ${ACTIVE_QDISC})"
 fi
 
 # ---------------------------------------------------------------------------

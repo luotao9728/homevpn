@@ -112,6 +112,17 @@ op_status() {
 
   pubip="$(detect_public_ipv4 2>/dev/null || true)"
 
+  # TLS tunnel state, if the optional wstunnel layer is set up.
+  local tls_on="no" tls_port=0 tls_inner=0
+  local tls_env="${HV_ETC_DIR}/tls.env"
+  if [ -r "$tls_env" ] && grep -q '^HV_TLS_ENABLED=1' "$tls_env" 2>/dev/null; then
+    tls_on="yes"
+    tls_port="$(sed -n 's/^HV_TLS_PORT=//p' "$tls_env" | head -1 | tr -d '"')"
+    tls_inner="$(sed -n 's/^HV_TLS_INNER_UDP=//p' "$tls_env" | head -1 | tr -d '"')"
+    case "$tls_port"  in ''|*[!0-9]*) tls_port=0 ;; esac
+    case "$tls_inner" in ''|*[!0-9]*) tls_inner=0 ;; esac
+  fi
+
   local ver
   ver="$(cat "${INSTALL_DIR}/VERSION" 2>/dev/null || echo dev)"
 
@@ -132,6 +143,9 @@ op_status() {
   printf 'mem=%s\n'        "$mem"
   printf 'mem_state=%s\n'  "$mem_state"
   printf 'kernel_mem=%s\n' "$kernel_mem"
+  printf 'tls=%s\n'        "$tls_on"
+  printf 'tls_port=%s\n'   "$tls_port"
+  printf 'tls_inner=%s\n'  "$tls_inner"
   printf 'mtu=%s\n'        "$HV_MTU"
   printf 'allowed_ips=%s\n' "$HV_ALLOWED_IPS"
   printf 'client_dns=%s\n' "${HV_CLIENT_DNS:-}"

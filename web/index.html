@@ -286,12 +286,15 @@ function renderStatus(st) {
   const rows = [
     ["公网地址", st.endpoint || "（未设置，创建客户端时自动探测）", st.endpoint ? st.endpoint : ""],
     ["公网 IPv4", st.public_ip || "未检测到", ""],
-    ["监听端口", st.listen_port + "/udp", ""],
+    ["监听端口", st.tls
+        ? `TCP ${st.tls_port} (HTTPS/WebSocket) → UDP 127.0.0.1:${st.tls_inner}`
+        : st.listen_port + "/udp", ""],
+    ["隧道模式", st.tls ? "TLS 包裹（不易被识别）" : "原生 WireGuard（UDP 直连）", ""],
     ["隧道网段", st.tunnel_net, ""],
     ["服务器内网地址", st.tunnel_addr || "—", ""],
     ["服务器公钥", st.server_pub || "—", "mono"],
     ["服务占用内存", memText, "", memHint],
-    ["MTU", st.mtu, ""],
+    ["MTU", st.mtu + (st.tls ? " （TLS 模式下已下调）" : ""), ""],
     ["客户端 AllowedIPs", st.allowed_ips, "mono"],
     ["下发 DNS", st.client_dns || "（不下发）", ""],
     ["版本", st.version, ""],

@@ -353,25 +353,78 @@ rel_time() {
 # render_client_config <name> <priv> <addr> <server-pub> <psk> <endpoint> <port> <dns>
 render_client_config() {
   local name="$1" priv="$2" addr="$3" spub="$4" psk="$5" endpoint="$6" port="$7" dns="${8:-}"
+
+  # TLS mode: WireGuard talks to a local wstunnel client on loopback instead of
+  # straight to the internet, and the MTU is lowered to absorb the TLS +
+  # WebSocket + TCP headers that now sit on top of the WireGuard packet.
+  local tls_on=0 tls_port="" tls_sni="" tls_path="" mtu="$HV_MTU"
+  if [ -r "${HV_ETC_DIR:-/etc/homevpn}/tls.env" ] && \
+     grep -q '^HV_TLS_ENABLED=1' "${HV_ETC_DIR:-/etc/homevpn}/tls.env" 2>/dev/null; then
+    tls_on=1
+    tls_port="$(sed -n 's/^HV_TLS_PORT=//p' "${HV_ETC_DIR}/tls.env" | head -1 | tr -d '"')"
+    tls_sni="$(sed -n 's/^HV_TLS_SNI=//p'  "${HV_ETC_DIR}/tls.env" | head -1 | tr -d '"')"
+    tls_path="$(sed -n 's/^HV_TLS_PATH=//p' "${HV_ETC_DIR}/tls.env" | head -1 | tr -d '"')"
+    local tls_mtu
+    tls_mtu="$(sed -n 's/^HV_TLS_MTU=//p' "${HV_ETC_DIR}/tls.env" | head -1 | tr -d '"')"
+    [ -n "$tls_mtu" ] && mtu="$tls_mtu"
+  fi
+
   cat <<EOF
 # ---------------------------------------------------------------------------
 # HomeVPN client: ${name}
 # Generated $(date -u +%Y-%m-%dT%H:%M:%SZ)
+EOF
+  if [ "$tls_on" -eq 1 ]; then
+    cat <<EOF
+#
+# This profile runs through the TLS tunnel. WireGuard's traffic is wrapped in
+# TLS + WebSocket, so start the wstunnel client on this machine FIRST:
+#
+#   wstunnel client -L "udp://1270:127.0.0.1:51820?timeout_sec=0" \\
+EOF
+    [ -n "$tls_sni" ]  && printf '#       --tls-sni-override %s \\\n' "$tls_sni"
+    [ -n "$tls_path" ] && printf '#       --http-upgrade-path-prefix %s \\\n' "$tls_path"
+    printf '#       wss://%s:%s\n' "$endpoint" "${tls_port:-443}"
+    cat <<EOF
+#
+# Then import this file as usual. The Endpoint below points at that local
+# client, not at the internet.
+# ---------------------------------------------------------------------------
+[Interface]
+PrivateKey = ${priv}
+Address = ${addr}/32
+# Lowered from ${HV_MTU} to leave room for TLS + WebSocket + TCP.
+MTU = ${mtu}
+EOF
+  else
+    cat <<EOF
 # Import with the WireGuard app -> "Import tunnel(s) from file", or place it
 # in /etc/wireguard/ on a Linux client and run: wg-quick up ${name}
 # ---------------------------------------------------------------------------
 [Interface]
 PrivateKey = ${priv}
 Address = ${addr}/32
-MTU = ${HV_MTU}
+MTU = ${mtu}
 EOF
+  fi
+
   if [ -n "$dns" ]; then printf 'DNS = %s\n' "$dns"; fi
   cat <<EOF
 
 [Peer]
 PublicKey = ${spub}
 PresharedKey = ${psk}
-Endpoint = ${endpoint}:${port}
+EOF
+  if [ "$tls_on" -eq 1 ]; then
+    cat <<EOF
+# Points at the wstunnel client on this machine, which forwards to
+# ${endpoint}:${tls_port:-443} over TLS.
+Endpoint = 127.0.0.1:1270
+EOF
+  else
+    printf 'Endpoint = %s:%s\n' "$endpoint" "$port"
+  fi
+  cat <<EOF
 AllowedIPs = ${HV_ALLOWED_IPS}
 PersistentKeepalive = ${HV_KEEPALIVE}
 EOF

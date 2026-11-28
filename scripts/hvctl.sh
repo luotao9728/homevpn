@@ -55,6 +55,12 @@ Web admin panel
   web reset-password               Set a new panel password
   web url                          Print the panel URL and username
 
+TLS tunnel (hides WireGuard inside HTTPS)
+  tls enable [--port 443] [--sni D] Wrap WireGuard in TLS + WebSocket (wstunnel)
+  tls disable                      Go back to plain WireGuard on UDP
+  tls status                       Show the TLS tunnel state
+  tls client <name>                Print the wstunnel command for one client
+
 Maintenance
   uninstall [--purge]              Remove the service (keeps a tar backup)
   version                          Print the version
@@ -586,6 +592,72 @@ EOF
 }
 
 # ---------------------------------------------------------------------------
+# tls - wrap WireGuard in a TLS/WebSocket tunnel
+# ---------------------------------------------------------------------------
+cmd_tls() {
+  local sub="${1:-status}"
+  [ $# -gt 0 ] && shift || true
+
+  local helper="${INSTALL_DIR}/scripts/tls-tunnel.sh"
+  local ws_installer="${INSTALL_DIR}/scripts/install-wstunnel.sh"
+
+  case "$sub" in
+    enable|setup|on)
+      require_root
+      # wstunnel is a static binary; fetch it on first use.
+      if [ ! -x /usr/local/bin/wstunnel ]; then
+        [ -x "$ws_installer" ] || die "${ws_installer} is missing; re-run ./install.sh"
+        "$ws_installer" || die "Could not install wstunnel."
+      fi
+      [ -x "$helper" ] || die "${helper} is missing; re-run ./install.sh"
+      "$helper" setup "$@"
+      ;;
+
+    disable|off|teardown)
+      require_root
+      [ -x "$helper" ] || die "${helper} is missing; re-run ./install.sh"
+      "$helper" teardown "$@"
+      ;;
+
+    status)
+      [ -x "$helper" ] || die "${helper} is missing; re-run ./install.sh"
+      "$helper" status "$@"
+      ;;
+
+    client)
+      [ -x "$helper" ] || die "${helper} is missing; re-run ./install.sh"
+      "$helper" client-config "$@"
+      ;;
+
+    ''|-h|--help|help)
+      cat <<'EOF'
+hvctl tls - hide WireGuard inside a TLS/WebSocket tunnel
+
+  tls enable [--port 443] [--sni DOMAIN] [--cert F --key F] [--mtu N]
+      Install wstunnel if needed, move WireGuard to loopback, and start the
+      TLS listener. Existing clients must be regenerated afterwards.
+
+  tls disable
+      Stop the tunnel and restore plain WireGuard on its public UDP port.
+
+  tls status
+      Show the listener, inner port, MTU and certificate.
+
+  tls client <name>
+      Print the exact wstunnel command a given client must run.
+
+Why: plain WireGuard is a fixed-shape UDP flow to one foreign address, which
+is easy for DPI to fingerprint. Wrapped in TLS + WebSocket it looks like an
+ordinary HTTPS session. The client MTU is lowered to 1280 because TLS,
+WebSocket and TCP headers now sit on top of every WireGuard packet.
+EOF
+      ;;
+
+    *) die "Unknown 'tls' subcommand: ${sub} (try: hvctl tls help)" ;;
+  esac
+}
+
+# ---------------------------------------------------------------------------
 # Dispatch
 # ---------------------------------------------------------------------------
 cmd="${1:-}"
@@ -607,6 +679,7 @@ case "$cmd" in
   set-port)      cmd_set_port "$@" ;;
   update)        cmd_update "$@" ;;
   web)           cmd_web "$@" ;;
+  tls)           cmd_tls "$@" ;;
   uninstall)     cmd_uninstall "$@" ;;
   version|-V)    printf 'hvctl %s\n' "$HV_VERSION" ;;
   ''|-h|--help|help) usage ;;
