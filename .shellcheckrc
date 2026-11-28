@@ -1,0 +1,6 @@
+# ShellCheck configuration for HomeVPN.
+# The scripts source lib.sh, which is resolved by the `# shellcheck source=`
+# directives in each file.
+external-sources=true
+source-path=SCRIPTDIR
+source-path=scripts

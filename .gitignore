@@ -1,0 +1,32 @@
+# --- Secrets: never commit these -------------------------------------------
+*.conf
+*.key
+*.pem
+*.psk
+*.ovpn
+homevpn.env
+!config/homevpn.env.example
+
+# Generated client configs (in case someone copies them into the repo)
+clients/
+*.mobileconfig
+*qr*.png
+
+# --- OS / editor clutter ---------------------------------------------------
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*.swo
+*~
+.idea/
+.vscode/
+
+# --- Runtime ---------------------------------------------------------------
+*.log
+*.pid
+*.tmp
+.bak
+*.bak.*
+__pycache__/
+node_modules/

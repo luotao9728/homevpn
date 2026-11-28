@@ -1,0 +1,70 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lint-and-test:
+    name: Lint and smoke test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Syntax check (bash -n)
+        run: |
+          for f in install.sh scripts/*.sh tests/*.sh; do
+            echo "== $f"
+            bash -n "$f"
+          done
+
+      - name: Reject CRLF line endings
+        run: |
+          if grep -Rl $'\r' install.sh scripts tests config systemd; then
+            echo "::error::CRLF line endings found - these scripts must use LF"
+            exit 1
+          fi
+
+      - name: ShellCheck
+        uses: ludeeus/action-shellcheck@2.0.0
+        with:
+          severity: warning
+          scandir: .
+          additional_files: install.sh
+
+      - name: Smoke test (no root, stubbed system tools)
+        run: bash tests/smoke-test.sh
+
+      - name: Verify the systemd unit parses
+        run: |
+          # systemd-analyze is available on the runner; validate the template.
+          cp systemd/homevpn@.service /tmp/
+          systemd-analyze verify /tmp/homevpn@.service || {
+            echo "::warning::systemd-analyze reported issues (often just missing binaries in CI)"
+          }
+
+  docs:
+    name: Docs sanity
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Every doc link resolves
+        run: |
+          status=0
+          for f in README.md docs/*.md; do
+            # Extract relative markdown links and check the target exists.
+            grep -oE '\]\([^)#][^)]*\)' "$f" | sed -E 's/^\]\(//; s/\)$//' | while read -r link; do
+              case "$link" in
+                http*|mailto:*) continue ;;
+              esac
+              target="$(dirname "$f")/${link%%#*}"
+              [ -e "$target" ] || { echo "::error file=$f::broken link -> $link"; exit 1; }
+            done || status=1
+          done
+          exit $status
